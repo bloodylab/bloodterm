@@ -165,3 +165,9 @@ test "load missing, readable and unreadable files" {
         assert unreadable.config.theme == "blood-dark"
     }
 }
+
+test "right_to_left is on unless turned off" {
+    assert parse("").config.right_to_left
+    assert !parse("right_to_left = false").config.right_to_left
+    assert parse("right_to_left = 1").problems == ["right_to_left must be true or false"]
+}

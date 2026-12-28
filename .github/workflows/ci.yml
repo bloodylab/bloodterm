@@ -27,13 +27,23 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libwayland-dev libxcb1-dev libxkbcommon-dev libfreetype6-dev libharfbuzz-dev libfontconfig1-dev libvulkan-dev
+          sudo apt-get install -y pkg-config libwayland-dev libxcb1-dev libxkbcommon-dev libfreetype6-dev libharfbuzz-dev libfontconfig1-dev libvulkan-dev mesa-vulkan-drivers fonts-dejavu-core clang-19 lld-19
+          sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/ld.lld-19 /usr/local/bin/ld.lld
+          curl -fsSL -o /tmp/wgpu.zip https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.0.0/wgpu-linux-x86_64-release.zip
+          unzip -q /tmp/wgpu.zip -d /tmp/wgpu
+          sudo cp -r /tmp/wgpu/include/webgpu /usr/local/include/
+          sudo cp /tmp/wgpu/lib/libwgpu_native.so /usr/local/lib/
+          sudo ldconfig
 
       - name: Install Blood
         run: |
           curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh
+          sh install.sh --version 0.0.25
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch packages
+        run: blood pkg fetch
 
       - name: Check
         run: blood check

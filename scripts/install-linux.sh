@@ -44,8 +44,8 @@ if [ -z "$prefix" ]; then
     exit 1
 fi
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-root=$(CDPATH= cd -- "$script_dir/.." && pwd)
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 
 case "$prefix" in
     /*) ;;
@@ -54,7 +54,7 @@ esac
 
 if [ "$uninstall" -eq 1 ]; then
     if [ -d "$prefix" ]; then
-        prefix=$(CDPATH= cd -- "$prefix" && pwd)
+        prefix=$(CDPATH='' cd -- "$prefix" && pwd)
     fi
     rm -f "$prefix/bin/bloodterm"
     rm -f "$prefix/share/applications/bloodterm.desktop"
@@ -73,7 +73,7 @@ if [ ! -x "$program" ]; then
 fi
 
 mkdir -p "$prefix"
-prefix=$(CDPATH= cd -- "$prefix" && pwd)
+prefix=$(CDPATH='' cd -- "$prefix" && pwd)
 bin="$prefix/bin/bloodterm"
 desktop="$prefix/share/applications/bloodterm.desktop"
 icon="$prefix/share/icons/hicolor/scalable/apps/bloodterm.svg"

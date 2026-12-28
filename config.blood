@@ -19,6 +19,8 @@ pub struct Config {
     pub clipboard_write: bool = true
     /// Adds prompt marks and folder tracking to zsh, bash and fish.
     pub shell_integration: bool = true
+    /// Shows Persian, Arabic and Hebrew text from right to left.
+    pub right_to_left: bool = true
     /// `[keys]` entries as (chord, command), in file order. `bloodterm.keymap` checks them.
     pub keys: Vec<(str, str)> = []
 }
@@ -122,6 +124,13 @@ pub fn parse(text: str) -> Loaded {
                     problems.push("shell_integration must be true or false")
                 }
             }
+            "right_to_left" => {
+                if e.value is .Bool(v) {
+                    c.right_to_left = v
+                } else {
+                    problems.push("right_to_left must be true or false")
+                }
+            }
             "keys" => {
                 if e.value is .Table(kentries) {
                     for ke in kentries {
@@ -155,6 +164,7 @@ pub fn template() -> str {
     s.push("option_as_alt = false\n")
     s.push("clipboard_write = true\n")
     s.push("shell_integration = true\n")
+    s.push("right_to_left = true       # Persian, Arabic and Hebrew text.\n")
     s.push("\n")
     s.push("# [keys]\n")
     s.push("# \"cmd+t\" = \"new_tab\"\n")

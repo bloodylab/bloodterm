@@ -4,11 +4,17 @@ Bloodterm is a terminal for macOS and Linux written in Blood. It is built on Blo
 
 ## Status
 
-Early. Blood itself is pre-alpha, and interfaces may change. macOS is the main platform; Linux support is in place, but Linux windows have not been tested.
+Early. Blood itself is pre-alpha, and interfaces may change. macOS is the main platform. Linux has been tested on Ubuntu 24.04 (arm64) with X11 only; Wayland is untested.
+
+Known limits, which come from Blood's window library:
+
+- On X11, Ctrl+Q closes Bloodterm instead of reaching the program in it. If a full-screen program such as an editor is running, it asks first.
+- On Linux, links, notifications and "show in folder" do nothing, and there is no screen reader support.
+- On macOS, tools that type more than 16 characters in one instant (some text expanders) lose the rest. Pasting is not affected.
 
 ## Build
 
-Bloodterm needs the `blood` compiler. `scripts/build.sh` looks for `blood` in `PATH`, then at `$HOME/.blood/bin/blood`, and tells you how to install it if neither exists.
+Bloodterm needs the `blood` compiler, version 0.0.25. `scripts/build.sh` looks for `blood` in `PATH`, then at `$HOME/.blood/bin/blood`, and tells you how to install it if neither exists.
 
 On macOS:
 
@@ -22,20 +28,24 @@ On Linux, install the development packages first:
 ```sh
 # Debian / Ubuntu
 sudo apt install pkg-config libwayland-dev libxcb1-dev libxkbcommon-dev \
-  libfreetype6-dev libharfbuzz-dev libfontconfig1-dev libvulkan-dev
+  libfreetype6-dev libharfbuzz-dev libfontconfig1-dev libvulkan-dev \
+  clang-19 lld-19
 
 # Fedora
 sudo dnf install pkgconf-pkg-config wayland-devel libxcb-devel libxkbcommon-devel \
-  freetype-devel harfbuzz-devel fontconfig-devel vulkan-loader-devel
+  freetype-devel harfbuzz-devel fontconfig-devel vulkan-loader-devel clang lld
 ```
 
-Linux windows also need wgpu-native v29. Point `WGPU_NATIVE` at a folder that contains `include/` and `lib/`:
+Clang must be version 19 or newer and run as `clang`. Windows also need a Vulkan driver and [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases) v29 in `/usr/local`. Unpack its release for your machine, then:
 
 ```sh
-WGPU_NATIVE=/path/to/wgpu-native scripts/build.sh
+sudo cp -r include/webgpu /usr/local/include/
+sudo cp lib/libwgpu_native.so /usr/local/lib/
+sudo ldconfig
+scripts/build.sh
 ```
 
-`scripts/build.sh` writes a compiler wrapper to `build/wgpu-clang` with the include, library and rpath flags and exports it through `BLOOD_CC`. Without `WGPU_NATIVE`, the program still builds, but it cannot open a window.
+Without wgpu-native the program still builds, but it cannot open a window.
 
 ## Install
 
@@ -72,6 +82,7 @@ This installs the program, a desktop entry with an absolute `Exec` path, and the
 | Copy / paste / find | Cmd+C / Cmd+V / Cmd+F | Ctrl+Shift+C / Ctrl+Shift+V / Ctrl+Shift+F |
 | Clear scrollback | Cmd+K | Ctrl+Shift+K |
 | Command palette | Cmd+Shift+P | Ctrl+Shift+P |
+| Next / previous tab | Cmd+Shift+] / Cmd+Shift+[ | Ctrl+Tab / Ctrl+Shift+Tab |
 | Reload settings | Cmd+Shift+, | Ctrl+Shift+, |
 
 ## Settings
@@ -89,12 +100,13 @@ copy_on_select = false
 option_as_alt = false
 clipboard_write = true
 shell_integration = true
+right_to_left = true
 
 [keys]
 "cmd+t" = "new_tab"
 ```
 
-`shell` empty means `$SHELL`, and `font_family` empty means the system monospace font. `option_as_alt` is for macOS. `clipboard_write` controls whether programs in the terminal may set the clipboard. `shell_integration` adds prompt marks and folder tracking to zsh, bash and fish.
+`shell` empty means `$SHELL`, and `font_family` empty means the system monospace font. `option_as_alt` is for macOS. `clipboard_write` controls whether programs in the terminal may set the clipboard. `shell_integration` adds prompt marks and folder tracking to zsh, bash and fish. `right_to_left` shows Persian, Arabic and Hebrew text in reading order.
 
 ## Command-line flags
 

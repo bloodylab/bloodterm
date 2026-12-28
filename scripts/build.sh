@@ -23,16 +23,8 @@ for arg in "$@"; do
     esac
 done
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-root=$(CDPATH= cd -- "$script_dir/.." && pwd)
-
-wgpu_native=${WGPU_NATIVE:-}
-if [ -n "$wgpu_native" ]; then
-    case "$wgpu_native" in
-        /*) ;;
-        *) wgpu_native=$(pwd)/$wgpu_native ;;
-    esac
-fi
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 
 cd "$root"
 mkdir -p build
@@ -43,7 +35,7 @@ elif [ -x "$HOME/.blood/bin/blood" ]; then
     blood="$HOME/.blood/bin/blood"
 else
     echo "build: blood not found in PATH or at $HOME/.blood/bin/blood" >&2
-    echo "build: install it with: curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh" >&2
+    echo "build: install it with: curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.25" >&2
     exit 1
 fi
 
@@ -79,25 +71,14 @@ if [ "$(uname -s)" = "Linux" ]; then
         exit 1
     fi
 
-    if [ -n "$wgpu_native" ]; then
-        if [ ! -d "$wgpu_native/include" ] || [ ! -d "$wgpu_native/lib" ]; then
-            echo "build: WGPU_NATIVE=$wgpu_native needs include/ and lib/ folders" >&2
-            exit 1
-        fi
-        wrapper="$root/build/wgpu-clang"
-        {
-            echo '#!/bin/sh'
-            printf 'exec clang -DUI_LINUX_HAS_WGPU=1 -I"%s/include" -L"%s/lib" -Wl,-rpath,"%s/lib" "$@"\n' \
-                "$wgpu_native" "$wgpu_native" "$wgpu_native"
-        } > "$wrapper"
-        chmod 755 "$wrapper"
-        BLOOD_CC="$wrapper"
-        export BLOOD_CC
-    else
-        echo "build: WGPU_NATIVE is not set; bloodterm will build but cannot open a window" >&2
-        echo "build: set WGPU_NATIVE to a wgpu-native v29 folder with include/ and lib/" >&2
+    # Blood compiles packages against system folders only, so wgpu-native has to be in /usr/local.
+    if [ ! -f /usr/local/include/webgpu/webgpu.h ] || [ ! -f /usr/local/lib/libwgpu_native.so ]; then
+        echo "build: wgpu-native is not in /usr/local; bloodterm will build but cannot open a window" >&2
+        echo "build: see \"Build\" in README.md for how to install it" >&2
     fi
 fi
+
+"$blood" pkg fetch >/dev/null
 
 if [ "$dev" -eq 1 ]; then
     "$blood" build bloodterm.main -o build/bloodterm --dev
