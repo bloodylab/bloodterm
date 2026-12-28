@@ -14,6 +14,10 @@ priv const PASSWORD_CHECK_NS: u64 = 50_000_000
 priv const NOTICE_NS: u64 = 4_000_000_000
 priv const DEFAULT_COLS: u64 = 100
 priv const DEFAULT_ROWS: u64 = 30
+/// Keys for lines, out of the way of terminal ids.
+priv const LINE_KEYS: u64 = 1 << 40
+/// How close the pointer must be to a line to grab it.
+priv const GRAB_PT: f32 = 4.0
 /// Our own event kind: a shell has output.
 priv const EV_SHELL: u32 = 0x5101
 
@@ -23,7 +27,13 @@ pub struct Options {
     pub dir: str = ""
     /// Draw one frame to this PNG without opening a window, then exit.
     pub screenshot: Option<str> = .None
+    /// Commands to run before a screenshot is taken.
+    pub steps: Vec<bloodterm.keymap.Command> = []
     pub config: bloodterm.config.Config = bloodterm.config.Config {}
+    /// Where the settings came from, for reloading them.
+    pub config_path: Option<str> = .None
+    /// Overrides the theme in the settings.
+    pub theme: Option<str> = .None
     pub problems: Vec<str> = []
 }
 
@@ -32,6 +42,8 @@ struct Term {
     id: u64
     pane: ui.terminal.PaneState
     title: str
+    /// The folder the shell last reported. New panes start there.
+    folder: str = ""
 }
 
 struct Shell {
@@ -60,6 +72,8 @@ struct App {
     shells: Vec<Shell>
     next_id: u64 = 1
     config: bloodterm.config.Config
+    config_path: Option<str>
+    theme_override: Option<str>
     keymap: bloodterm.keymap.Keymap
     theme_kind: ui.terminal.ThemeKind
     font_size: f32
@@ -70,6 +84,9 @@ struct App {
     y: f32 = 0.0
     /// Pane that a held mouse button belongs to.
     grab: Option<u64> = .None
+    /// Line between panes that is being dragged.
+    drag: Option<bloodterm.layout.Divider> = .None
+    cursor: ui.PointerCursor = .Default
     notice_until_ns: u64 = 0
     open: bool = true
     dirty: bool = true
@@ -126,7 +143,16 @@ priv fn draw(s: Screen, mut v: ui.View<u8>) {
                 }
             }
         }
-        let _ = line
+        if s.active < s.tabs.len() {
+            let lines = s.tabs[s.active].dividers(body(s))
+            for i in 0..lines.len() {
+                let at = lines[i].rect
+                v.col_ix(LINE_KEYS + i, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.rect("line", ui.Box { style: line, w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h } })
+                    v.decorative()
+                }
+            }
+        }
     }
 }
 
@@ -343,17 +369,21 @@ priv fn close_term(mut a: App, mut sh: ui.Window, id: u64, now: u64) needs { ui.
     if term_at(a.s, id) is .Some(i) { drop_term(mut a, mut sh, i) }
     if a.grab == .Some(id) { a.grab = .None }
     let t: u64 = 0
+    a.drag = .None
     while t < a.s.tabs.len() {
-        // Until `Tab.remove` exists, a tab closes with its focused pane.
-        if a.s.tabs[t].focused == id { let _ = a.s.tabs.try_remove(t) } else { t += 1 }
+        if a.s.tabs[t].remove(id) is .Empty {
+            let _ = a.s.tabs.try_remove(t)
+            // Keep showing the same tab when an earlier one goes away.
+            if t < a.s.active { a.s.active -= 1 }
+        } else { t += 1 }
     }
     if a.s.tabs.len() == 0 { a.open = false; return }
-    let next = if a.s.active >= a.s.tabs.len() { a.s.tabs.len() - 1 } else { a.s.active }
+    let next = std.num.min(a.s.active, a.s.tabs.len() - 1)
     show_tab(mut a, sh, next, now)
 }
 
 priv fn command(mut a: App, mut sh: ui.Window, c: bloodterm.keymap.Command, now: u64)
-    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env }
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs }
 {
     let n = a.s.tabs.len()
     match c {
@@ -372,8 +402,41 @@ priv fn command(mut a: App, mut sh: ui.Window, c: bloodterm.keymap.Command, now:
         .Find => send(mut a, sh, .OpenFind, now)
         .ClearScrollback => if focused(a.s) is .Some(i) { a.s.terms[i].pane.clear_scrollback() }
         .Quit => a.open = false
-        .Focus { .. } | .ToggleZoom | .ReloadConfig | .Palette => {}
+        .Focus { dir } => if a.s.active < n && a.s.tabs[a.s.active].neighbor(body(a.s), dir) is .Some(id) { focus_pane(mut a, sh, id, now) }
+        .ToggleZoom => if a.s.active < n { a.s.tabs[a.s.active].toggle_zoom(); fit_panes(mut a, sh, now) }
+        .ReloadConfig => reload(mut a, mut sh, now)
+        .Palette => {}
     }
+}
+
+/// Reads the settings again and applies them to every pane. The shell and scrollback apply to
+/// panes opened from now on.
+priv fn reload(mut a: App, mut sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Fs } {
+    let .Some(path) = a.config_path.clone() else { say(mut a, "No settings file", now); return }
+    let bloodterm.config.Loaded { config, problems } = bloodterm.config.load(path)
+    a.config = move config
+    let all = apply_config(mut a, mut sh)
+    for p in problems { all.push(p.clone()) }
+    for i in 0..a.s.terms.len() { style_pane(a, mut a.s.terms[i].pane, sh.has_cap(ui.CAP_ICONS)) }
+    let size = a.config.font_size
+    set_font_size(mut a, sh, size, now)
+    say(mut a, if all.len() > 0 { "Settings: ${all[0]}" } else { "Settings reloaded" }, now)
+}
+
+/// Makes the window follow `a.config`. Returns what was wrong with it.
+priv fn apply_config(mut a: App, mut sh: ui.Window) -> Vec<str> needs { ui.WindowHost } {
+    let problems: Vec<str> = []
+    let name = a.theme_override.clone() ?? a.config.theme.clone()
+    match bloodterm.themes.find(name) {
+        .Some(e) => { a.s.theme = e.theme.clone(); a.theme_kind = e.kind }
+        .None => problems.push("no theme is called $name")
+    }
+    let _ = sh.set_theme(if a.theme_kind is .Light { .Light } else { .Dark })
+    if a.config.font_family.len() > 0 && !sh.font(ui.FACE_MONO, a.config.font_family, 0) {
+        problems.push("font ${a.config.font_family} was not found")
+    }
+    a.dirty = true
+    problems
 }
 
 /// Gives the focused pane an input the user asked for.
@@ -398,7 +461,7 @@ priv fn typed_text(sh: ui.Window, kind: u32) -> str needs { ui.WindowHost } {
 priv fn points(v: i32) -> f32 { v.to_f32() / 16.0 }
 
 priv fn route(mut a: App, mut sh: ui.Window, mut scene: ui.Scene<u8>, ev: ui.engine.HostEvent, mut tracker: ui.terminal.InputTracker, now: u64)
-    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env }
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs }
 {
     if ev.kind == EV_SHELL { return }
     if ev.kind == ui.engine.EV_QUIT { a.open = false; return }
@@ -428,6 +491,7 @@ priv fn route(mut a: App, mut sh: ui.Window, mut scene: ui.Scene<u8>, ev: ui.eng
         }
         return
     }
+    if pointer && drag_line(mut a, mut sh, ev.kind, now) { return }
     // The pointer goes to the pane under it, or the one that holds the button. The rest goes to
     // the focused pane.
     let target = focused(a.s)
@@ -466,6 +530,26 @@ priv fn route(mut a: App, mut sh: ui.Window, mut scene: ui.Scene<u8>, ev: ui.eng
         a.s.terms[i].pane.handle_input(what, now, mut acts)
         perform(mut a, i, sh, mut acts, now, true)
     }
+}
+
+/// Moves the line between two panes. Returns true if the pointer is busy with a line.
+priv fn drag_line(mut a: App, mut sh: ui.Window, kind: u32, now: u64) -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {
+    if a.s.active >= a.s.tabs.len() { return false }
+    if a.drag is .Some(d) {
+        if kind == ui.engine.EV_UP { a.drag = .None; return true }
+        a.s.tabs[a.s.active].drag(d, a.x, a.y)
+        fit_panes(mut a, sh, now)
+        return true
+    }
+    if a.grab is .Some { return false }
+    let over = a.s.tabs[a.s.active].divider_at(body(a.s), a.x, a.y, GRAB_PT)
+    let want: ui.PointerCursor = match over {
+        .Some(d) => if d.axis is .Row { .ResizeEW } else { .ResizeNS }
+        .None => if a.y < bloodterm.chrome.BAR_PT { .Default } else { .Text }
+    }
+    if want != a.cursor { a.cursor = want; let _ = sh.set_cursor(want) }
+    if over is .Some && kind == ui.engine.EV_DOWN { a.drag = over; return true }
+    over is .Some
 }
 
 /// Puts the input method's window next to the cursor.
@@ -520,35 +604,30 @@ priv fn turn(mut a: App, mut sh: ui.Window, mut rx: std.bytes.Bytes, now: u64)
 }
 
 pub fn run(o: Options) -> u8
-    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
 {
     let platform = ui.terminal.HostPlatform.current()
     let headless = o.screenshot is .Some
-    let found = bloodterm.themes.find(o.config.theme)
-    let chosen = match move found {
-        .Some(e) => move e
-        .None => bloodterm.themes.Entry { name: "blood-dark", theme: ui.terminal.Theme.dark(), kind: .Dark }
-    }
     let base = ui.terminal.CellMetrics.default_mono()
     let w = DEFAULT_COLS.to_f32() * base.cell_w + base.pad_x * 2.0
     let h = DEFAULT_ROWS.to_f32() * base.cell_h + base.pad_y * 2.0 + bloodterm.chrome.BAR_PT
     let mode: ui.SurfaceMode = if headless { .Headless { scale: .Retina2x } } else { .Standard { start_hidden: true, tabbed: true, min_w_pt: 320.0, min_h_pt: 200.0 } }
-    let look: ui.tokens.Theme = if chosen.kind is .Light { .Light } else { .Dark }
-    let sh = ui.Window.open(w, h, "Bloodterm", look, mode)
+    let sh = ui.Window.open(w, h, "Bloodterm", .Dark, mode)
     if !sh.is_open() {
         std.sys.Stdio.eprintln("bloodterm: could not open a window")
         return 2
     }
-    if o.config.font_family.len() > 0 { let _ = sh.font(ui.FACE_MONO, o.config.font_family, 0) }
     let faces = bind_faces(mut sh)
-    let metrics = measure(sh, o.config.font_size, headless)
     let a = App {
-        s: Screen { terms: [], tabs: [], theme: chosen.theme.clone(), metrics, w, h, lead: if platform is .MacOs { bloodterm.chrome.MAC_LEAD_PT } else { 8.0 } }
+        s: Screen { terms: [], tabs: [], theme: ui.terminal.Theme.dark(), metrics: base, w, h, lead: if platform is .MacOs { bloodterm.chrome.MAC_LEAD_PT } else { 8.0 } }
         shells: []
-        config: o.config.clone(), keymap: bloodterm.keymap.defaults(platform)
-        theme_kind: chosen.kind, font_size: o.config.font_size, faces, platform
+        config: o.config.clone(), config_path: o.config_path.clone(), theme_override: o.theme.clone(), keymap: bloodterm.keymap.defaults(platform)
+        theme_kind: .Dark, font_size: o.config.font_size, faces, platform
         limits: ui.terminal.KittyTransferLimits.local_with_tmpdir(std.sys.Env.var("TMPDIR"))
     }
+    let problems = apply_config(mut a, mut sh)
+    for p in o.problems { problems.push(p.clone()) }
+    a.s.metrics = measure(sh, a.font_size, headless)
     let scene = ui.Scene.open<u8>(512, w, h)
     scene.prefer(.Instant)
     let rx = std.bytes.Bytes.with_capacity(65_536)
@@ -560,19 +639,13 @@ pub fn run(o: Options) -> u8
         std.sys.Stdio.eprintln("bloodterm: ${a.s.notice}")
         code = 1
     } else if o.screenshot is .Some(path) {
-        // Give the command time to finish: stop once it has ended or been quiet for a while.
-        let last = started
-        loop {
-            let now = std.sys.Clock.now()
-            if turn(mut a, mut sh, mut rx, now) { last = now }
-            if a.shells[0].ended || now - last > 1_000_000_000 || now - started > 10_000_000_000 { break }
-            std.sys.Clock.sleep(std.time.millis(2))
-        }
+        settle(mut a, mut sh, mut rx)
+        for step in o.steps { command(mut a, mut sh, step, std.sys.Clock.now()); settle(mut a, mut sh, mut rx) }
         a.dirty = true
         show(mut a, mut sh, mut scene, true)
         if !sh.screenshot(path) { std.sys.Stdio.eprintln("bloodterm: could not write $path"); code = 1 }
     } else {
-        if o.problems.len() > 0 { say(mut a, "Settings: ${o.problems[0]}", started) }
+        if problems.len() > 0 { say(mut a, "Settings: ${problems[0]}", started) }
         show(mut a, mut sh, mut scene, false)
         sh.set_visible(true)
         let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
@@ -600,6 +673,22 @@ pub fn run(o: Options) -> u8
     scene.close()
     sh.close()
     code
+}
+
+/// Waits until the shells have ended or gone quiet.
+priv fn settle(mut a: App, mut sh: ui.Window, mut rx: std.bytes.Bytes)
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, ui.terminal.KittyTransferSys, std.sys.Clock }
+{
+    let started = std.sys.Clock.now()
+    let last = started
+    loop {
+        let now = std.sys.Clock.now()
+        if turn(mut a, mut sh, mut rx, now) { last = now }
+        let running = false
+        for sh in a.shells { if !sh.ended { running = true } }
+        if !running || now - last > 600_000_000 || now - started > 10_000_000_000 { return }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
 }
 
 priv fn close_ended(mut a: App, mut sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {

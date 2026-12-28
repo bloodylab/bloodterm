@@ -3,23 +3,35 @@ namespace bloodterm
 
 pub const VERSION: str = "0.1.0"
 
-/// `--screenshot FILE` and `-e COMMAND` are all the base understands.
-priv fn options(words: [str]) -> bloodterm.host.Options {
-    let o = bloodterm.host.Options {}
-    let i: u64 = 0
-    while i + 1 < words.len() {
-        if words[i] == "--screenshot" { o.screenshot = .Some(words[i + 1].clone()) }
-        if words[i] == "-e" { o.command = words[i + 1].clone() }
-        i += 1
-    }
-    o
-}
-
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, ui.desktop.DesktopSys } {
         provide { ui.desktop.Host.Live } {
             std.sys.Process.ignore_sigpipe()
-            bloodterm.host.run(options(std.os.args()))
+            start(bloodterm.args.parse(std.os.args()))
         }
     }
+}
+
+priv fn start(what: bloodterm.args.Parsed) -> u8
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+{
+    match what {
+        .Help => print(bloodterm.args.help())
+        .Version => print("bloodterm $VERSION\n")
+        .PrintConfig => print(bloodterm.config.template())
+        .ListThemes => print("${std.text.join(bloodterm.themes.names(), "\n")}\n")
+        .Bad { why } => { std.sys.Stdio.eprintln("bloodterm: $why\nTry `bloodterm --help`."); 2 }
+        .Run { command, dir, config, screenshot, theme } => {
+            let path: Option<str> = if config is .Some(p) { .Some(p.clone()) } else { bloodterm.config.default_path() }
+            let loaded = if path is .Some(p) { bloodterm.config.load(p) } else { bloodterm.config.parse("") }
+            bloodterm.host.run(bloodterm.host.Options {
+                command: command.clone(), dir: dir.clone(), screenshot: screenshot.clone(), theme: theme.clone()
+                config: loaded.config.clone(), problems: loaded.problems.clone(), config_path: move path
+            })
+        }
+    }
+}
+
+priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(text)?; 0 } catch { std.sys.IoError { .. } => 1 }
 }

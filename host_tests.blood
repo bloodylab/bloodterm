@@ -1,0 +1,24 @@
+/// Runs the whole app without a visible window: real shells, real drawing, one PNG each.
+/// The pictures go to `build/`, so you can look at them too.
+namespace bloodterm.host
+
+priv fn picture(name: str, move o: Options) -> u8
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+{
+    let _ = try std.sys.Fs.make_dir_all("build")
+    o.screenshot = .Some("build/$name.png")
+    o.config.shell = "/bin/sh"
+    run(o)
+}
+
+test "a command, splits, zoom and tabs draw and close cleanly" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } {
+            assert picture("one", Options { command: "echo hello" }) == 0
+            assert picture("splits", Options { steps: [.SplitRight, .SplitDown, .Focus { dir: .Left }, .SplitDown] }) == 0
+            assert picture("zoom", Options { steps: [.SplitRight, .SplitDown, .ToggleZoom] }) == 0
+            assert picture("tabs", Options { steps: [.NewTab, .NewTab, .PrevTab], theme: .Some("blood-light") }) == 0
+            assert picture("closed", Options { steps: [.SplitRight, .Close, .NewTab, .Close] }) == 0
+        }
+    }
+}
