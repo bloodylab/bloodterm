@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodterm
+Comment=Terminal emulator
+Exec=bloodterm
+Icon=bloodterm
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;
+StartupNotify=true
+StartupWMClass=Bloodterm
