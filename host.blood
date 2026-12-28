@@ -358,6 +358,8 @@ priv fn focus_pane(mut a: App, sh: ui.Window, id: u64, now: u64) needs { ui.Wind
 priv fn show_tab(mut a: App, sh: ui.Window, index: u64, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {
     if index >= a.s.tabs.len() { return }
     a.s.active = index
+    // A dragged line belongs to the tab it is in.
+    a.drag = .None
     for id in a.s.tabs[index].terms() { if term_at(a.s, id) is .Some(i) { a.s.terms[i].rang = false } }
     fit_panes(mut a, sh, now)
     let id = a.s.tabs[index].focused
@@ -388,6 +390,7 @@ priv fn split(mut a: App, sh: ui.Window, axis: bloodterm.layout.Axis, now: u64)
     match open_term(mut a, sh, "", here(a.s), now) {
         .Ok(id) => {
             let _ = a.s.tabs[a.s.active].split(from, axis, id)
+            a.drag = .None
             fit_panes(mut a, sh, now)
             focus_pane(mut a, sh, id, now)
         }
