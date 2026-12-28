@@ -1,0 +1,131 @@
+namespace bloodterm.chrome
+
+priv fn bar_for(n: u64, active: u64, width: f32) -> Bar {
+    let titles: Vec<str> = []
+    for i in 0..n { titles.push("tab") }
+    Bar { titles, active, width, lead: 8.0, theme: ui.terminal.Theme.dark() }
+}
+
+test "tab geometry never overlaps and stays inside the bar" {
+    for width in [320.0f32, 800.0, 1600.0] {
+        for n in 1..=40 {
+            for active in [0u64, n / 2, n - 1] {
+                let b = bar_for(n, active, width)
+                let g = geometry(b)
+                assert g.tabs.len() >= 1
+                let prev_end: f32 = 0.0
+                let has_active = false
+                for t in g.tabs {
+                    assert t.w >= 0.0
+                    assert t.x >= prev_end
+                    assert t.x + t.w <= width + 0.001
+                    if t.index == active { has_active = true }
+                    prev_end = t.x + t.w
+                }
+                assert has_active
+                assert g.plus_x >= prev_end - 0.001
+                assert g.plus_x + PLUS_PT <= width + 0.001
+            }
+        }
+    }
+}
+
+test "tab widths stay within the limits when they fit" {
+    let b = bar_for(3, 1, 800.0)
+    let g = geometry(b)
+    assert g.tabs.len() == 3
+    for t in g.tabs {
+        assert t.w >= TAB_MIN_PT - 0.001
+        assert t.w <= TAB_MAX_PT + 0.001
+    }
+    let many = geometry(bar_for(40, 0, 800.0))
+    for t in many.tabs {
+        assert t.w >= TAB_MIN_PT - 0.001
+        assert t.w <= TAB_MAX_PT + 0.001
+    }
+}
+
+test "single tab fills the bar without a close button" {
+    let b = bar_for(1, 0, 800.0)
+    let g = geometry(b)
+    assert g.single
+    assert g.tabs.len() == 1
+    assert g.tabs[0].x == b.lead
+    assert g.tabs[0].w == 800.0 - b.lead - PLUS_PT
+    assert bar_hit(b, b.lead + 4.0, 18.0) == .Tab { index: 0 }
+    assert bar_hit(b, b.lead + g.tabs[0].w - 4.0, 18.0) == .Tab { index: 0 }
+}
+
+test "bar hit agrees with the geometry" {
+    for width in [320.0f32, 800.0, 1600.0] {
+        for n in 1..=12 {
+            let active = n - 1
+            let b = bar_for(n, active, width)
+            let g = geometry(b)
+            let covered: Vec<(f32, f32)> = []
+            for t in g.tabs {
+                let mid = t.x + t.w * 0.5
+                assert bar_hit(b, mid, 18.0) == .Tab { index: t.index }
+                if n >= 2 && t.index == active {
+                    let close_mid = t.x + t.w - CLOSE_PT * 0.5
+                    assert bar_hit(b, close_mid, 18.0) == .CloseTab { index: t.index }
+                }
+                covered.push((t.x, t.x + t.w))
+            }
+            let plus_mid = g.plus_x + PLUS_PT * 0.5
+            assert bar_hit(b, plus_mid, 18.0) == .NewTab
+            covered.push((g.plus_x, g.plus_x + PLUS_PT))
+            for probe in [0.0f32, width * 0.5, width - 0.5] {
+                let inside = false
+                for (a, c) in covered {
+                    if probe >= a && probe < c { inside = true }
+                }
+                if !inside { assert bar_hit(b, probe, 18.0) == .Empty }
+            }
+        }
+    }
+}
+
+test "close button only exists on the active tab with two or more tabs" {
+    let b = bar_for(2, 0, 800.0)
+    let g = geometry(b)
+    let first = g.tabs[0]
+    assert bar_hit(b, first.x + first.w - 1.0, 18.0) == .CloseTab { index: 0 }
+    let second = g.tabs[1]
+    assert bar_hit(b, second.x + second.w - 1.0, 18.0) == .Tab { index: 1 }
+    assert bar_hit(b, g.plus_x + 2.0, 18.0) == .NewTab
+    assert bar_hit(b, g.plus_x + PLUS_PT + 2.0, 18.0) == .Empty
+    let narrow = bar_for(20, 19, 320.0)
+    let ng = geometry(narrow)
+    for t in ng.tabs {
+        if t.index != narrow.active { assert bar_hit(narrow, t.x + t.w - 1.0, 18.0) == .Tab { index: t.index } }
+    }
+}
+
+test "title cutting keeps valid UTF-8" {
+    let texts = [
+        "Terminal",
+        "a very long title that needs cutting because it does not fit at all in the tab",
+        "سلام دنیا — عنوان طولانی برای آزمایش برش متن فارسی",
+        "🚀 emoji 😀 title with 👨‍👩‍👧‍👦 family and flags 🇮🇷 and lots of text to cut here",
+        "هستهٔ فارسی با ایموجی 🧪 و متن بلند",
+    ]
+    let font = ui.Font {}
+    for text in texts {
+        for max_w in [1.0f32, 12.0, 30.0, 80.0, 160.0] {
+            let v = ui.View<u64>.empty(800.0, 36.0)
+            let got = cut_to_width(mut v, text, max_w, font)
+            assert got.len() >= 1
+            assert std.text.is_char_boundary(got, got.len() - "…".len())
+            let body_len = got.len() - "…".len()
+            assert std.text.is_char_boundary(got, body_len)
+            assert text.starts_with(got[0..body_len])
+        }
+    }
+}
+
+test "empty title shows as Terminal" {
+    let font = ui.Font {}
+    let v = ui.View<u64>.empty(800.0, 36.0)
+    assert fit_title(mut v, "", 120.0, font) == "Terminal"
+}

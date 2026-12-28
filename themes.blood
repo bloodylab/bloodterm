@@ -4,12 +4,213 @@ namespace bloodterm.themes
 pub struct Entry { pub name: str, pub theme: ui.terminal.Theme, pub kind: ui.terminal.ThemeKind }
 
 /// Theme names, in the order a list should show them.
-pub fn names() -> Vec<str> { ["blood-dark", "blood-light"] }
+pub fn names() -> Vec<str> {
+    [
+        "blood-dark",
+        "blood-light",
+        "dracula",
+        "nord",
+        "gruvbox-dark",
+        "gruvbox-light",
+        "solarized-dark",
+        "solarized-light",
+        "tokyo-night",
+        "catppuccin-mocha",
+        "catppuccin-latte",
+        "one-dark",
+    ]
+}
 
+/// Finds a theme by name, ignoring case.
 pub fn find(name: str) -> Option<Entry> {
-    match name {
+    let key = std.text.lower(name)
+    match key {
         "blood-dark" => .Some(Entry { name: "blood-dark", theme: ui.terminal.Theme.dark(), kind: .Dark })
         "blood-light" => .Some(Entry { name: "blood-light", theme: ui.terminal.Theme.light(), kind: .Light })
+        "dracula" => .Some(Entry { name: "dracula", theme: dracula(), kind: .Dark })
+        "nord" => .Some(Entry { name: "nord", theme: nord(), kind: .Dark })
+        "gruvbox-dark" => .Some(Entry { name: "gruvbox-dark", theme: gruvbox_dark(), kind: .Dark })
+        "gruvbox-light" => .Some(Entry { name: "gruvbox-light", theme: gruvbox_light(), kind: .Light })
+        "solarized-dark" => .Some(Entry { name: "solarized-dark", theme: solarized_dark(), kind: .Dark })
+        "solarized-light" => .Some(Entry { name: "solarized-light", theme: solarized_light(), kind: .Light })
+        "tokyo-night" => .Some(Entry { name: "tokyo-night", theme: tokyo_night(), kind: .Dark })
+        "catppuccin-mocha" => .Some(Entry { name: "catppuccin-mocha", theme: catppuccin_mocha(), kind: .Dark })
+        "catppuccin-latte" => .Some(Entry { name: "catppuccin-latte", theme: catppuccin_latte(), kind: .Light })
+        "one-dark" => .Some(Entry { name: "one-dark", theme: one_dark(), kind: .Dark })
         _ => .None
     }
+}
+
+/// Makes an sRGB color from `0xRRGGBB`.
+priv fn hex(v: u32) -> ui.terminal.Srgb {
+    ui.terminal.Srgb {
+        r: ((v >> 16u32) & 255u32).to_u8()
+        g: ((v >> 8u32) & 255u32).to_u8()
+        b: (v & 255u32).to_u8()
+    }
+}
+
+/// Builds a full terminal theme from a compact palette table.
+priv fn palette(
+    bg: u32,
+    fg: u32,
+    cursor: u32,
+    cursor_text: u32,
+    selection_bg: u32,
+    selection_alpha: f32,
+    match_bg: u32,
+    active_match_bg: u32,
+    link: u32,
+    ansi: [u32; 16],
+) -> ui.terminal.Theme {
+    let colors: [ui.terminal.Srgb; 16] = [
+        hex(ansi[0]),
+        hex(ansi[1]),
+        hex(ansi[2]),
+        hex(ansi[3]),
+        hex(ansi[4]),
+        hex(ansi[5]),
+        hex(ansi[6]),
+        hex(ansi[7]),
+        hex(ansi[8]),
+        hex(ansi[9]),
+        hex(ansi[10]),
+        hex(ansi[11]),
+        hex(ansi[12]),
+        hex(ansi[13]),
+        hex(ansi[14]),
+        hex(ansi[15]),
+    ]
+    ui.terminal.Theme {
+        fg: hex(fg)
+        bg: hex(bg)
+        cursor: hex(cursor)
+        cursor_text: hex(cursor_text)
+        selection_bg: hex(selection_bg)
+        selection_alpha
+        match_bg: hex(match_bg)
+        active_match_bg: hex(active_match_bg)
+        link_color: hex(link)
+        ansi: colors
+    }
+}
+
+priv fn dracula() -> ui.terminal.Theme {
+    palette(
+        0x282a36, 0xf8f8f2,
+        0xf8f8f2, 0x282a36,
+        0x44475a, 0.6,
+        0x6272a4, 0xffb86c,
+        0x8be9fd,
+        [0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0xff79c6, 0x8be9fd, 0xf8f8f2,
+         0x6272a4, 0xff6e6e, 0x69ff94, 0xffffa5, 0xd6acff, 0xff92df, 0xa4ffff, 0xffffff]
+    )
+}
+
+priv fn nord() -> ui.terminal.Theme {
+    palette(
+        0x2e3440, 0xd8dee9,
+        0xd8dee9, 0x2e3440,
+        0x434c5e, 0.6,
+        0x4c566a, 0xebcb8b,
+        0x88c0d0,
+        [0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0,
+         0x4c566a, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4]
+    )
+}
+
+priv fn gruvbox_dark() -> ui.terminal.Theme {
+    palette(
+        0x282828, 0xebdbb2,
+        0xebdbb2, 0x282828,
+        0x504945, 0.6,
+        0x3c3836, 0xd79921,
+        0x83a598,
+        [0x282828, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984,
+         0x928374, 0xfb4934, 0xb8bb26, 0xfabd2f, 0x83a598, 0xd3869b, 0x8ec07c, 0xebdbb2]
+    )
+}
+
+priv fn gruvbox_light() -> ui.terminal.Theme {
+    palette(
+        0xfbf1c7, 0x3c3836,
+        0x3c3836, 0xfbf1c7,
+        0xebdbb2, 0.6,
+        0xd5c4a1, 0xb57614,
+        0x076678,
+        [0x3c3836, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0x7c6f64,
+         0x928374, 0x9d0006, 0x79740e, 0xb57614, 0x076678, 0x8f3f71, 0x427b58, 0x3c3836]
+    )
+}
+
+priv fn solarized_dark() -> ui.terminal.Theme {
+    palette(
+        0x002b36, 0x839496,
+        0x839496, 0x002b36,
+        0x073642, 0.7,
+        0x073642, 0xb58900,
+        0x268bd2,
+        [0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+         0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3]
+    )
+}
+
+priv fn solarized_light() -> ui.terminal.Theme {
+    palette(
+        0xfdf6e3, 0x657b83,
+        0x657b83, 0xfdf6e3,
+        0xeee8d5, 0.7,
+        0xeee8d5, 0xb58900,
+        0x268bd2,
+        [0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
+         0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3]
+    )
+}
+
+priv fn tokyo_night() -> ui.terminal.Theme {
+    palette(
+        0x1a1b26, 0xc0caf5,
+        0xc0caf5, 0x1a1b26,
+        0x283457, 0.6,
+        0x283457, 0x3d59a1,
+        0x7aa2f7,
+        [0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6,
+         0x414868, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xc0caf5]
+    )
+}
+
+priv fn catppuccin_mocha() -> ui.terminal.Theme {
+    palette(
+        0x1e1e2e, 0xcdd6f4,
+        0xf5e0dc, 0x1e1e2e,
+        0x585b70, 0.5,
+        0x45475a, 0xf9e2af,
+        0x89b4fa,
+        [0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xbac2de,
+         0x585b70, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8]
+    )
+}
+
+priv fn catppuccin_latte() -> ui.terminal.Theme {
+    palette(
+        0xeff1f5, 0x4c4f69,
+        0xdc8a78, 0xeff1f5,
+        0xbcc0cc, 0.5,
+        0xccd0da, 0xdf8e1d,
+        0x1e66f5,
+        [0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be,
+         0x6c6f85, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xbcc0cc]
+    )
+}
+
+priv fn one_dark() -> ui.terminal.Theme {
+    palette(
+        0x282c34, 0xabb2bf,
+        0x528bff, 0x282c34,
+        0x3e4451, 0.6,
+        0x3e4451, 0xd19a66,
+        0x61afef,
+        [0x282c34, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf,
+         0x5c6370, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xffffff]
+    )
 }

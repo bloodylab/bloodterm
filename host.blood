@@ -153,6 +153,7 @@ priv fn draw(s: Screen, mut v: ui.View<u8>) {
                 }
             }
         }
+        v.col("notice", ui.Box { w: .Fill, h: .Fill }) { mut v => bloodterm.chrome.draw_notice(s.notice, s.theme, s.w, s.h, mut v) }
     }
 }
 
@@ -634,6 +635,7 @@ pub fn run(o: Options) -> u8
     let tracker = ui.terminal.InputTracker.new()
     let started = std.sys.Clock.now()
     new_tab(mut a, sh, o.command, o.dir, started)
+    if problems.len() > 0 && a.s.tabs.len() > 0 { say(mut a, "Settings: ${problems[0]}", started) }
     let code: u8 = 0
     if a.s.tabs.len() == 0 {
         std.sys.Stdio.eprintln("bloodterm: ${a.s.notice}")
@@ -645,7 +647,6 @@ pub fn run(o: Options) -> u8
         show(mut a, mut sh, mut scene, true)
         if !sh.screenshot(path) { std.sys.Stdio.eprintln("bloodterm: could not write $path"); code = 1 }
     } else {
-        if problems.len() > 0 { say(mut a, "Settings: ${problems[0]}", started) }
         show(mut a, mut sh, mut scene, false)
         sh.set_visible(true)
         let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }

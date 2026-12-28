@@ -11,14 +11,38 @@ priv fn picture(name: str, move o: Options) -> u8
     run(o)
 }
 
-test "a command, splits, zoom and tabs draw and close cleanly" {
+test "a command draws and exits" {
     provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, ui.desktop.DesktopSys } {
-        provide { ui.desktop.Host.Live } {
-            assert picture("one", Options { command: "echo hello" }) == 0
-            assert picture("splits", Options { steps: [.SplitRight, .SplitDown, .Focus { dir: .Left }, .SplitDown] }) == 0
-            assert picture("zoom", Options { steps: [.SplitRight, .SplitDown, .ToggleZoom] }) == 0
-            assert picture("tabs", Options { steps: [.NewTab, .NewTab, .PrevTab], theme: .Some("blood-light") }) == 0
-            assert picture("closed", Options { steps: [.SplitRight, .Close, .NewTab, .Close] }) == 0
-        }
+        provide { ui.desktop.Host.Live } { assert picture("one", Options { command: "echo hello" }) == 0 }
+    }
+}
+
+test "splits draw and close cleanly" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } { assert picture("splits", Options { steps: [.SplitRight, .SplitDown, .Focus { dir: .Left }, .SplitDown] }) == 0 }
+    }
+}
+
+test "a zoomed pane fills the tab" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } { assert picture("zoom", Options { steps: [.SplitRight, .SplitDown, .ToggleZoom] }) == 0 }
+    }
+}
+
+test "tabs draw in a light theme" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } { assert picture("tabs", Options { steps: [.NewTab, .NewTab, .PrevTab], theme: .Some("blood-light") }) == 0 }
+    }
+}
+
+test "panes and tabs close" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } { assert picture("closed", Options { steps: [.SplitRight, .Close, .NewTab, .Close] }) == 0 }
+    }
+}
+
+test "a bad theme shows a notice" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } { assert picture("notice", Options { command: "echo hi", theme: .Some("no-such-theme") }) == 0 }
     }
 }

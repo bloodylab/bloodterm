@@ -6,6 +6,11 @@ pub const BAR_PT: f32 = 36.0
 /// Room for the macOS window buttons.
 pub const MAC_LEAD_PT: f32 = 80.0
 
+priv const TAB_MIN_PT: f32 = 80.0
+priv const TAB_MAX_PT: f32 = 220.0
+priv const PLUS_PT: f32 = 28.0
+priv const CLOSE_PT: f32 = 20.0
+
 pub struct Bar {
     pub titles: Vec<str>
     pub active: u64
@@ -18,13 +23,162 @@ pub struct Bar {
 @derive(Copy, Eq, Show)
 pub enum Hit { Tab { index: u64 }, CloseTab { index: u64 }, NewTab, Empty }
 
+@derive(Copy, Eq, Show)
+priv struct TabGeom { pub index: u64, pub x: f32, pub w: f32 }
+
+priv struct BarGeom {
+    pub tabs: Vec<TabGeom>
+    pub plus_x: f32
+    pub single: bool
+}
+
+/// Where every visible tab and the new-tab button sit in the bar.
+priv fn geometry(b: Bar) -> BarGeom {
+    let out: Vec<TabGeom> = []
+    let n = b.titles.len()
+    let width = std.f32.max(0.0, b.width)
+    let lead = std.f32.max(0.0, b.lead)
+    let plus_x = std.f32.max(0.0, width - PLUS_PT)
+    if n == 0 {
+        return BarGeom { tabs: out, plus_x, single: false }
+    }
+    if n == 1 {
+        let w = std.f32.max(0.0, width - lead - PLUS_PT)
+        out.push(TabGeom { index: 0, x: lead, w })
+        return BarGeom { tabs: out, plus_x, single: true }
+    }
+    let room = std.f32.max(0.0, width - lead - PLUS_PT)
+    let per = std.f32.floor(room / n.to_f32())
+    if per >= TAB_MIN_PT {
+        let tw = std.f32.min(TAB_MAX_PT, per)
+        for i in 0..n {
+            out.push(TabGeom { index: i, x: lead + i.to_f32() * tw, w: tw })
+        }
+        return BarGeom { tabs: out, plus_x: lead + n.to_f32() * tw, single: false }
+    }
+    let fit = std.f32.max(1.0, std.f32.floor(room / TAB_MIN_PT)).to_u64()
+    let k = std.num.min(fit, n)
+    let start = if b.active < k { 0 } else { b.active - k + 1 }
+    let s = std.num.min(start, n - k)
+    let tw = std.f32.min(TAB_MAX_PT, std.f32.floor(room / k.to_f32()))
+    for i in 0..k {
+        out.push(TabGeom { index: s + i, x: lead + i.to_f32() * tw, w: tw })
+    }
+    BarGeom { tabs: out, plus_x: lead + k.to_f32() * tw, single: false }
+}
+
+/// `text` shortened with an ellipsis to fit `max_w` points, on a character boundary.
+priv fn cut_to_width<Msg>(mut v: ui.View<Msg>, text: str, max_w: f32, font: ui.Font) -> str {
+    if v.measure_text(text, font) <= max_w { return text.clone() }
+    let best = loop (at: u64 = 0, keep: u64 = 0) {
+        if at > text.len() { break keep }
+        let cand = text[0..at].clone()
+        cand.push("…")
+        let next = if v.measure_text(cand, font) <= max_w { at } else { keep }
+        if at >= text.len() { break next }
+        let step = std.text.decode_char(text, at).len
+        continue(at + step, next)
+    }
+    let out = text[0..best].clone()
+    out.push("…")
+    out
+}
+
+/// A tab title cut to fit, or "Terminal" when empty.
+priv fn fit_title<Msg>(mut v: ui.View<Msg>, text: str, max_w: f32, font: ui.Font) -> str {
+    let t = if text.len() == 0 { "Terminal" } else { text }
+    cut_to_width(mut v, t, max_w, font)
+}
+
 pub fn draw_bar<Msg>(b: Bar, mut v: ui.View<Msg>) {
-    let st = v.style(ui.Style { bg: .Some(ui.terminal.srgb_to_ui(b.theme.bg, 1.0)), clip_children: true })
-    let label = v.style(ui.Style { color: .Some(ui.terminal.srgb_to_ui(b.theme.fg, 0.7)) })
-    v.row("bar", ui.Box { style: st, w: .Fill, h: .Fixed { pt: BAR_PT }, align: .Center, pad: ui.Insets { left: b.lead, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
-        if b.active < b.titles.len() { v.text("title", b.titles[b.active], label) }
+    let g = geometry(b)
+    let base = ui.terminal.srgb_to_ui(b.theme.bg, 1.0)
+    let ink = ui.terminal.srgb_to_ui(b.theme.fg, 1.0)
+    let dim = ui.terminal.srgb_to_ui(ui.terminal.srgb_dim_toward(b.theme.fg, b.theme.bg), 1.0)
+    let ground = v.style(ui.Style { bg: .Some(base), clip_children: true })
+    let raised = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(base, ink, 0.10)), radius: 6.0, clip_children: true })
+    let label = v.style(ui.Style { color: .Some(ink) })
+    let faint = v.style(ui.Style { color: .Some(dim) })
+    let font = ui.Font {}
+    v.stack("bar", ui.Box { style: ground, w: .Fill, h: .Fixed { pt: BAR_PT } }) { mut v =>
+        if g.single && b.titles.len() == 1 {
+            let t = g.tabs[0]
+            let edge = std.f32.max(std.f32.max(0.0, b.lead), PLUS_PT) + 8.0
+            let avail = std.f32.max(0.0, b.width - 2.0 * edge)
+            let title = fit_title(mut v, b.titles[t.index], avail, font)
+            v.col("single", ui.Box {
+                w: .Fill, h: .Fill, align: .Center, justify: .Center
+            }) { mut v => v.text("title", title, label) }
+        } else {
+            for t in g.tabs {
+                let active = t.index == b.active
+                let bgst = if active { raised } else { ui.StyleId.none() }
+                let close_w = if active { CLOSE_PT } else { 0.0 }
+                let tw = std.f32.max(0.0, t.w - 14.0 - close_w)
+                v.col_ix(t.index, ui.Box {
+                    w: .Fill, h: .Fill,
+                    pad: ui.Insets { left: t.x, right: 0.0, top: 4.0, bottom: 4.0 }
+                }) { mut v =>
+                    v.row("tab", ui.Box {
+                        style: bgst, w: .Fixed { pt: t.w }, h: .Fill, align: .Center,
+                        pad: ui.Insets { left: 10.0, right: 0.0, top: 0.0, bottom: 0.0 }
+                    }) { mut v =>
+                        let title = fit_title(mut v, b.titles[t.index], tw, font)
+                        v.text_box("title", title, .Fixed { pt: tw }, .Hug, if active { label } else { faint })
+                        if active {
+                            v.col("close", ui.Box { w: .Fixed { pt: CLOSE_PT }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.text("x", "×", faint)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.col("plus", ui.Box {
+            w: .Fill, h: .Fill,
+            pad: ui.Insets { left: g.plus_x, right: 0.0, top: 0.0, bottom: 0.0 }
+        }) { mut v =>
+            v.row("new", ui.Box { w: .Fixed { pt: PLUS_PT }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("plus", "+", faint)
+            }
+        }
     }
 }
 
 /// What is at `x`, `y` in points, for a point inside the bar.
-pub fn bar_hit(_b: Bar, _x: f32, _y: f32) -> Hit { .Empty }
+pub fn bar_hit(b: Bar, x: f32, _y: f32) -> Hit {
+    let g = geometry(b)
+    for t in g.tabs {
+        if x >= t.x && x < t.x + t.w {
+            if !g.single && b.titles.len() >= 2 && t.index == b.active && x >= t.x + t.w - CLOSE_PT {
+                return .CloseTab { index: t.index }
+            }
+            return .Tab { index: t.index }
+        }
+    }
+    if x >= g.plus_x && x < g.plus_x + PLUS_PT { return .NewTab }
+    .Empty
+}
+
+/// A small rounded message near the bottom center of a window `w` by `h` points. Draws nothing if
+/// `text` is empty. Cuts text that is too long.
+pub fn draw_notice<Msg>(text: str, theme: ui.terminal.Theme, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let _ = h
+    if text.len() == 0 { return }
+    let base = ui.terminal.srgb_to_ui(theme.bg, 1.0)
+    let ink = ui.terminal.srgb_to_ui(theme.fg, 1.0)
+    let panel = v.style(ui.Style {
+        bg: .Some(ui.Color.mix_srgb(base, ink, 0.16)), radius: 8.0, clip_children: true,
+        pad: ui.Insets { left: 12.0, right: 12.0, top: 6.0, bottom: 6.0 }
+    })
+    let label = v.style(ui.Style { color: .Some(ink) })
+    let shown = cut_to_width(mut v, text, std.f32.max(0.0, w - 56.0), ui.Font {})
+    v.col("notice", ui.Box {
+        w: .Fill, h: .Fill, align: .Center, justify: .End,
+        pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 16.0 }
+    }) { mut v =>
+        v.row("pill", ui.Box { style: panel, w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
+            v.text("text", shown, label)
+        }
+    }
+}
