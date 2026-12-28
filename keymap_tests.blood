@@ -1,0 +1,142 @@
+namespace bloodterm.keymap_tests
+
+priv fn every_command() -> Vec<bloodterm.keymap.Command> {
+    let out: Vec<bloodterm.keymap.Command> = []
+    let base: Vec<bloodterm.keymap.Command> = [
+        .NewTab, .Close, .NextTab, .PrevTab, .SplitRight, .SplitDown,
+        .Focus { dir: .Left }, .Focus { dir: .Right }, .Focus { dir: .Up }, .Focus { dir: .Down },
+        .ToggleZoom, .FontBigger, .FontSmaller, .FontReset,
+        .Copy, .Paste, .Find, .ClearScrollback, .ReloadConfig, .Palette, .Quit,
+    ]
+    for c in base { out.push(c) }
+    for i in 0..9 { out.push(.SelectTab { index: i }) }
+    out
+}
+
+priv fn is_letter(key: i32) -> bool { key >= 'a' && key <= 'z' }
+
+priv fn shifted_key(key: i32) -> i32 {
+    if is_letter(key) { return key - 32 }
+    match key {
+        ']' => '}',
+        '[' => '{',
+        '=' => '+',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        '-' => '_',
+        _ => key,
+    }
+}
+
+test "no two defaults share a chord on either platform" {
+    for p in [ui.terminal.HostPlatform.MacOs, ui.terminal.HostPlatform.Other] {
+        let k = bloodterm.keymap.defaults(p)
+        for i in 0..k.bindings.len() {
+            for j in (i + 1)..k.bindings.len() {
+                let a = k.bindings[i].chord
+                let b = k.bindings[j].chord
+                let same = a.key == b.key && a.ctrl == b.ctrl && a.alt == b.alt && a.shift == b.shift && a.super_key == b.super_key
+                assert !same
+            }
+        }
+    }
+}
+
+test "no linux default is ctrl+letter alone" {
+    let k = bloodterm.keymap.defaults(ui.terminal.HostPlatform.Other)
+    for b in k.bindings {
+        let c = b.chord
+        if c.ctrl && is_letter(c.key) {
+            assert c.shift || c.alt
+        }
+    }
+}
+
+test "every command name round-trips" {
+    for c in every_command() {
+        let name = bloodterm.keymap.Command.name(c)
+        assert bloodterm.keymap.command_named(name) == .Some(c)
+    }
+    assert bloodterm.keymap.Command.name(.SelectTab { index: 8 }) == "select_tab_9"
+    assert bloodterm.keymap.command_named("select_tab_0") is .None
+    assert bloodterm.keymap.command_named("select_tab_x") is .None
+    assert bloodterm.keymap.command_named("nope") is .None
+}
+
+test "every default chord is found in plain and shifted form" {
+    for p in [ui.terminal.HostPlatform.MacOs, ui.terminal.HostPlatform.Other] {
+        let k = bloodterm.keymap.defaults(p)
+        for b in k.bindings {
+            assert bloodterm.keymap.Keymap.find(k, b.chord) == .Some(b.command)
+            if b.chord.shift {
+                let shifted = bloodterm.keymap.Chord { key: shifted_key(b.chord.key), shift: true, ..b.chord }
+                assert bloodterm.keymap.Keymap.find(k, shifted) == .Some(b.command)
+                let plain = bloodterm.keymap.Chord { key: b.chord.key, ..b.chord }
+                assert bloodterm.keymap.Keymap.find(k, plain) == .Some(b.command)
+            }
+        }
+    }
+}
+
+test "parse_chord good cases" {
+    let a = bloodterm.keymap.parse_chord("cmd+shift+t") ?? return
+    assert a == bloodterm.keymap.Chord { key: 't', shift: true, super_key: true }
+    let b = bloodterm.keymap.parse_chord("SHIFT+CTRL+Tab") ?? return
+    assert b == bloodterm.keymap.Chord { key: ui.engine.HOST_KEY_TAB, ctrl: true, shift: true }
+    let c = bloodterm.keymap.parse_chord("alt+option+cmd+1") ?? return
+    assert c.alt && c.super_key && c.key == '1'
+    let d = bloodterm.keymap.parse_chord("cmd+plus") ?? return
+    assert d.key == '+' && !d.shift && d.super_key
+    let d2 = bloodterm.keymap.parse_chord("cmd+shift+plus") ?? return
+    assert d2.key == '=' && d2.shift && d2.super_key
+    let e = bloodterm.keymap.parse_chord("ctrl+shift+enter") ?? return
+    assert e.key == ui.engine.HOST_KEY_ENTER && e.ctrl && e.shift
+    let f = bloodterm.keymap.parse_chord("cmd+f12") ?? return
+    assert f.key == ui.engine.HOST_KEY_F12
+    let g = bloodterm.keymap.parse_chord("cmd++") ?? return
+    assert g.key == '+' && g.super_key
+    let h = bloodterm.keymap.parse_chord("cmd+shift+]") ?? return
+    assert h.key == ']' && h.shift && h.super_key
+    let i = bloodterm.keymap.parse_chord("cmd+Shift+D") ?? return
+    assert i.key == 'd' && i.shift && i.super_key
+}
+
+test "parse_chord bad cases" {
+    assert bloodterm.keymap.parse_chord("") is .None
+    assert bloodterm.keymap.parse_chord("hyper+t") is .None
+    assert bloodterm.keymap.parse_chord("cmd+") is .None
+    assert bloodterm.keymap.parse_chord("cmd+nope") is .None
+    assert bloodterm.keymap.parse_chord("cmd+f13") is .None
+    assert bloodterm.keymap.parse_chord("cmd+ab") is .None
+}
+
+test "with_settings replaces, removes and reports" {
+    let (k, problems) = bloodterm.keymap.with_settings(ui.terminal.HostPlatform.MacOs, [
+        ("cmd+t", "split_right"),
+        ("cmd+q", "none"),
+        ("hyper+z", "quit"),
+        ("cmd+1", "bogus"),
+    ])
+    assert problems.len() == 2
+    assert problems[0].contains("hyper+z")
+    assert problems[1].contains("bogus")
+    assert bloodterm.keymap.Keymap.find(k, bloodterm.keymap.Chord { key: 't', super_key: true }) == .Some(.SplitRight)
+    assert bloodterm.keymap.Keymap.find(k, bloodterm.keymap.Chord { key: 'q', super_key: true }) is .None
+    assert bloodterm.keymap.Keymap.chord_for(k, .SplitRight) == .Some(bloodterm.keymap.Chord { key: 't', super_key: true })
+}
+
+test "chord show" {
+    let c = bloodterm.keymap.Chord { key: 't', shift: true, super_key: true }
+    assert bloodterm.keymap.Chord.show(c, ui.terminal.HostPlatform.MacOs) == "⇧⌘T"
+    assert bloodterm.keymap.Chord.show(c, ui.terminal.HostPlatform.Other) == "Shift+Super+T"
+    let d = bloodterm.keymap.Chord { key: 't', ctrl: true, shift: true }
+    assert bloodterm.keymap.Chord.show(d, ui.terminal.HostPlatform.Other) == "Ctrl+Shift+T"
+}
+
+test "command labels" {
+    assert bloodterm.keymap.Command.label(.NewTab) == "New Tab"
+    assert bloodterm.keymap.Command.label(.SplitRight) == "Split Right"
+    assert bloodterm.keymap.Command.label(.Focus { dir: .Left }) == "Focus Left"
+    assert bloodterm.keymap.Command.label(.SelectTab { index: 0 }) == "Select Tab 1"
+}

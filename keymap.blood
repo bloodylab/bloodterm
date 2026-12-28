@@ -36,17 +36,399 @@ pub struct Binding { pub chord: Chord, pub command: Command }
 pub struct Keymap { pub bindings: Vec<Binding> }
 
 pub fn defaults(platform: ui.terminal.HostPlatform) -> Keymap {
-    let mac = platform is .MacOs
-    Keymap { bindings: [
-        Binding { chord: main_chord(116, mac), command: .NewTab }
-        Binding { chord: main_chord(119, mac), command: .Close }
-    ] }
+    let bindings: Vec<Binding> = []
+    let one: i32 = '1'
+    if platform is .MacOs {
+        bindings.push(Binding { chord: Chord { key: 't', super_key: true }, command: .NewTab })
+        bindings.push(Binding { chord: Chord { key: 'w', super_key: true }, command: .Close })
+        bindings.push(Binding { chord: Chord { key: ']', shift: true, super_key: true }, command: .NextTab })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_TAB, ctrl: true }, command: .NextTab })
+        bindings.push(Binding { chord: Chord { key: '[', shift: true, super_key: true }, command: .PrevTab })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_TAB, ctrl: true, shift: true }, command: .PrevTab })
+        for i in 0..9 {
+            bindings.push(Binding { chord: Chord { key: one + i.to_i32(), super_key: true }, command: .SelectTab { index: i } })
+        }
+        bindings.push(Binding { chord: Chord { key: 'd', super_key: true }, command: .SplitRight })
+        bindings.push(Binding { chord: Chord { key: 'd', shift: true, super_key: true }, command: .SplitDown })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_LEFT, alt: true, super_key: true }, command: .Focus { dir: .Left } })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_RIGHT, alt: true, super_key: true }, command: .Focus { dir: .Right } })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_UP, alt: true, super_key: true }, command: .Focus { dir: .Up } })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_DOWN, alt: true, super_key: true }, command: .Focus { dir: .Down } })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_ENTER, shift: true, super_key: true }, command: .ToggleZoom })
+        bindings.push(Binding { chord: Chord { key: '=', super_key: true }, command: .FontBigger })
+        bindings.push(Binding { chord: Chord { key: '=', shift: true, super_key: true }, command: .FontBigger })
+        bindings.push(Binding { chord: Chord { key: '-', super_key: true }, command: .FontSmaller })
+        bindings.push(Binding { chord: Chord { key: '0', super_key: true }, command: .FontReset })
+        bindings.push(Binding { chord: Chord { key: 'c', super_key: true }, command: .Copy })
+        bindings.push(Binding { chord: Chord { key: 'v', super_key: true }, command: .Paste })
+        bindings.push(Binding { chord: Chord { key: 'f', super_key: true }, command: .Find })
+        bindings.push(Binding { chord: Chord { key: 'k', super_key: true }, command: .ClearScrollback })
+        bindings.push(Binding { chord: Chord { key: ',', shift: true, super_key: true }, command: .ReloadConfig })
+        bindings.push(Binding { chord: Chord { key: 'p', shift: true, super_key: true }, command: .Palette })
+        bindings.push(Binding { chord: Chord { key: 'q', super_key: true }, command: .Quit })
+    } else {
+        bindings.push(Binding { chord: Chord { key: 't', ctrl: true, shift: true }, command: .NewTab })
+        bindings.push(Binding { chord: Chord { key: 'w', ctrl: true, shift: true }, command: .Close })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_TAB, ctrl: true }, command: .NextTab })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_PAGE_DOWN, ctrl: true }, command: .NextTab })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_TAB, ctrl: true, shift: true }, command: .PrevTab })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_PAGE_UP, ctrl: true }, command: .PrevTab })
+        for i in 0..9 {
+            bindings.push(Binding { chord: Chord { key: one + i.to_i32(), alt: true }, command: .SelectTab { index: i } })
+        }
+        bindings.push(Binding { chord: Chord { key: 'd', ctrl: true, shift: true }, command: .SplitRight })
+        bindings.push(Binding { chord: Chord { key: 'e', ctrl: true, shift: true }, command: .SplitDown })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_LEFT, ctrl: true, alt: true }, command: .Focus { dir: .Left } })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_RIGHT, ctrl: true, alt: true }, command: .Focus { dir: .Right } })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_UP, ctrl: true, alt: true }, command: .Focus { dir: .Up } })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_DOWN, ctrl: true, alt: true }, command: .Focus { dir: .Down } })
+        bindings.push(Binding { chord: Chord { key: ui.engine.HOST_KEY_ENTER, ctrl: true, shift: true }, command: .ToggleZoom })
+        bindings.push(Binding { chord: Chord { key: '=', ctrl: true }, command: .FontBigger })
+        bindings.push(Binding { chord: Chord { key: '=', ctrl: true, shift: true }, command: .FontBigger })
+        bindings.push(Binding { chord: Chord { key: '-', ctrl: true }, command: .FontSmaller })
+        bindings.push(Binding { chord: Chord { key: '0', ctrl: true }, command: .FontReset })
+        bindings.push(Binding { chord: Chord { key: 'c', ctrl: true, shift: true }, command: .Copy })
+        bindings.push(Binding { chord: Chord { key: 'v', ctrl: true, shift: true }, command: .Paste })
+        bindings.push(Binding { chord: Chord { key: 'f', ctrl: true, shift: true }, command: .Find })
+        bindings.push(Binding { chord: Chord { key: 'k', ctrl: true, shift: true }, command: .ClearScrollback })
+        bindings.push(Binding { chord: Chord { key: ',', ctrl: true, shift: true }, command: .ReloadConfig })
+        bindings.push(Binding { chord: Chord { key: 'p', ctrl: true, shift: true }, command: .Palette })
+        bindings.push(Binding { chord: Chord { key: 'q', ctrl: true, shift: true }, command: .Quit })
+    }
+    Keymap { bindings }
 }
 
-/// Cmd on macOS, Ctrl+Shift elsewhere, where plain Ctrl belongs to the shell.
-priv fn main_chord(key: i32, mac: bool) -> Chord { Chord { key, super_key: mac, ctrl: !mac, shift: !mac } }
+/// The name used in the settings file: "new_tab", "select_tab_1" (counts from 1), "focus_left", and so on, in snake_case.
+pub fn Command.name(c: Command) -> str {
+    match c {
+        .NewTab => "new_tab",
+        .Close => "close",
+        .NextTab => "next_tab",
+        .PrevTab => "prev_tab",
+        .SelectTab { index } => {
+            let out = "select_tab_"
+            std.text.push_u64(mut out, index + 1)
+            out
+        }
+        .SplitRight => "split_right",
+        .SplitDown => "split_down",
+        .Focus { dir } => match dir {
+            .Left => "focus_left",
+            .Right => "focus_right",
+            .Up => "focus_up",
+            .Down => "focus_down",
+        }
+        .ToggleZoom => "toggle_zoom",
+        .FontBigger => "font_bigger",
+        .FontSmaller => "font_smaller",
+        .FontReset => "font_reset",
+        .Copy => "copy",
+        .Paste => "paste",
+        .Find => "find",
+        .ClearScrollback => "clear_scrollback",
+        .ReloadConfig => "reload_config",
+        .Palette => "palette",
+        .Quit => "quit",
+    }
+}
+
+/// Finds the command a settings name refers to.
+pub fn command_named(name: str) -> Option<Command> {
+    match name {
+        "new_tab" => .Some(.NewTab),
+        "close" => .Some(.Close),
+        "next_tab" => .Some(.NextTab),
+        "prev_tab" => .Some(.PrevTab),
+        "split_right" => .Some(.SplitRight),
+        "split_down" => .Some(.SplitDown),
+        "focus_left" => .Some(.Focus { dir: .Left }),
+        "focus_right" => .Some(.Focus { dir: .Right }),
+        "focus_up" => .Some(.Focus { dir: .Up }),
+        "focus_down" => .Some(.Focus { dir: .Down }),
+        "toggle_zoom" => .Some(.ToggleZoom),
+        "font_bigger" => .Some(.FontBigger),
+        "font_smaller" => .Some(.FontSmaller),
+        "font_reset" => .Some(.FontReset),
+        "copy" => .Some(.Copy),
+        "paste" => .Some(.Paste),
+        "find" => .Some(.Find),
+        "clear_scrollback" => .Some(.ClearScrollback),
+        "reload_config" => .Some(.ReloadConfig),
+        "palette" => .Some(.Palette),
+        "quit" => .Some(.Quit),
+        _ => select_tab_named(name),
+    }
+}
+
+priv fn select_tab_named(name: str) -> Option<Command> {
+    if !name.starts_with("select_tab_") { return .None }
+    let tail: view str = name[11..]
+    let n = try { std.text.parse_u64(tail)? } catch { std.Malformed { .. } => 0, std.Overflow {} => 0 }
+    if n == 0 { return .None }
+    .Some(.SelectTab { index: n - 1 })
+}
+
+/// Words for a menu: "New Tab", "Split Right", "Focus Left", "Select Tab 1".
+pub fn Command.label(c: Command) -> str {
+    match c {
+        .NewTab => "New Tab",
+        .Close => "Close",
+        .NextTab => "Next Tab",
+        .PrevTab => "Previous Tab",
+        .SelectTab { index } => {
+            let out = "Select Tab "
+            std.text.push_u64(mut out, index + 1)
+            out
+        }
+        .SplitRight => "Split Right",
+        .SplitDown => "Split Down",
+        .Focus { dir } => match dir {
+            .Left => "Focus Left",
+            .Right => "Focus Right",
+            .Up => "Focus Up",
+            .Down => "Focus Down",
+        }
+        .ToggleZoom => "Toggle Zoom",
+        .FontBigger => "Bigger Font",
+        .FontSmaller => "Smaller Font",
+        .FontReset => "Reset Font",
+        .Copy => "Copy",
+        .Paste => "Paste",
+        .Find => "Find",
+        .ClearScrollback => "Clear Scrollback",
+        .ReloadConfig => "Reload Config",
+        .Palette => "Command Palette",
+        .Quit => "Quit",
+    }
+}
+
+/// Reads "cmd+shift+t". Modifiers: cmd/super, ctrl, alt/option, shift, in any order and any case. Keys: one character, or enter, tab, space, escape, backspace, delete, up, down, left, right, home, end, page_up, page_down, insert, f1 to f12. "plus" means `+`.
+pub fn parse_chord(text: str) -> Option<Chord> {
+    let low = std.text.ascii_lower_str(text.trim())
+    if low.len() == 0 { return .None }
+    if low == "+" { return .Some(Chord { key: '+' }) }
+    let body = low.clone()
+    if low.ends_with("++") {
+        body = low[0..low.len() - 1].clone()
+        std.text.push(mut body, "plus")
+    }
+    let parts = body.split("+")
+    if parts.len() == 0 { return .None }
+    let last = parts.len() - 1
+    let key_text = parts[last]
+    if key_text.len() == 0 { return .None }
+    let ctrl = false
+    let alt = false
+    let shift = false
+    let super_key = false
+    for i in 0..last {
+        match parts[i] {
+            "cmd" | "super" | "super_key" => super_key = true,
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "option" | "opt" => alt = true,
+            "shift" => shift = true,
+            _ => return .None,
+        }
+    }
+    let raw = parse_key(key_text) ?? return .None
+    let key = normalize_key(raw, shift)
+    .Some(Chord { key, ctrl, alt, shift, super_key })
+}
+
+priv fn parse_key(name: str) -> Option<i32> {
+    if name.len() == 1 { return .Some(name.byte(0).to_i32()) }
+    match name {
+        "plus" => {
+            let plus: i32 = '+'
+            .Some(plus)
+        }
+        "enter" => .Some(ui.engine.HOST_KEY_ENTER),
+        "tab" => .Some(ui.engine.HOST_KEY_TAB),
+        "space" => .Some(ui.engine.HOST_KEY_SPACE),
+        "escape" | "esc" => .Some(ui.engine.HOST_KEY_ESCAPE),
+        "backspace" => .Some(ui.engine.HOST_KEY_BACKSPACE),
+        "delete" => .Some(ui.engine.HOST_KEY_DELETE),
+        "up" => .Some(ui.engine.HOST_KEY_UP),
+        "down" => .Some(ui.engine.HOST_KEY_DOWN),
+        "left" => .Some(ui.engine.HOST_KEY_LEFT),
+        "right" => .Some(ui.engine.HOST_KEY_RIGHT),
+        "home" => .Some(ui.engine.HOST_KEY_HOME),
+        "end" => .Some(ui.engine.HOST_KEY_END),
+        "page_up" => .Some(ui.engine.HOST_KEY_PAGE_UP),
+        "page_down" => .Some(ui.engine.HOST_KEY_PAGE_DOWN),
+        "insert" => .Some(ui.engine.HOST_KEY_INSERT),
+        "f1" => .Some(ui.engine.HOST_KEY_F1),
+        "f2" => .Some(ui.engine.HOST_KEY_F2),
+        "f3" => .Some(ui.engine.HOST_KEY_F3),
+        "f4" => .Some(ui.engine.HOST_KEY_F4),
+        "f5" => .Some(ui.engine.HOST_KEY_F5),
+        "f6" => .Some(ui.engine.HOST_KEY_F6),
+        "f7" => .Some(ui.engine.HOST_KEY_F7),
+        "f8" => .Some(ui.engine.HOST_KEY_F8),
+        "f9" => .Some(ui.engine.HOST_KEY_F9),
+        "f10" => .Some(ui.engine.HOST_KEY_F10),
+        "f11" => .Some(ui.engine.HOST_KEY_F11),
+        "f12" => .Some(ui.engine.HOST_KEY_F12),
+        _ => .None,
+    }
+}
+
+/// Maps a reported key to its plain US-layout character when Shift is held.
+priv fn normalize_key(key: i32, shift: bool) -> i32 {
+    let k = if key >= 'A' && key <= 'Z' { key + 32 } else { key }
+    if !shift { return k }
+    match k {
+        '}' => ']',
+        '{' => '[',
+        '+' => '=',
+        '<' => ',',
+        '>' => '.',
+        '?' => '/',
+        '~' => '`',
+        '!' => '1',
+        '@' => '2',
+        '#' => '3',
+        '$' => '4',
+        '%' => '5',
+        '^' => '6',
+        '&' => '7',
+        '*' => '8',
+        '(' => '9',
+        ')' => '0',
+        '_' => '-',
+        ':' => ';',
+        '"' => '\'',
+        '|' => '\\',
+        _ => k,
+    }
+}
+
+/// "⇧⌘T" on macOS, "Ctrl+Shift+T" elsewhere.
+pub fn Chord.show(c: Chord, platform: ui.terminal.HostPlatform) -> str {
+    let out = ""
+    if platform is .MacOs {
+        if c.ctrl { out.push("⌃") }
+        if c.alt { out.push("⌥") }
+        if c.shift { out.push("⇧") }
+        if c.super_key { out.push("⌘") }
+    } else {
+        if c.ctrl { out.push("Ctrl+") }
+        if c.alt { out.push("Alt+") }
+        if c.shift { out.push("Shift+") }
+        if c.super_key { out.push("Super+") }
+    }
+    let arrow = match c.key {
+        ui.engine.HOST_KEY_LEFT => "←", ui.engine.HOST_KEY_RIGHT => "→"
+        ui.engine.HOST_KEY_UP => "↑", ui.engine.HOST_KEY_DOWN => "↓", _ => ""
+    }
+    out.push(if platform is .MacOs && arrow.len() > 0 { arrow } else { show_key(c.key) })
+    out
+}
+
+priv fn show_key(key: i32) -> str {
+    if key >= 'a' && key <= 'z' { return std.text.from_scalar((key - 32).to_u32()) }
+    match key {
+        ui.engine.HOST_KEY_ENTER => "Enter",
+        ui.engine.HOST_KEY_TAB => "Tab",
+        ui.engine.HOST_KEY_SPACE => "Space",
+        ui.engine.HOST_KEY_ESCAPE => "Escape",
+        ui.engine.HOST_KEY_BACKSPACE => "Backspace",
+        ui.engine.HOST_KEY_DELETE => "Delete",
+        ui.engine.HOST_KEY_UP => "Up",
+        ui.engine.HOST_KEY_DOWN => "Down",
+        ui.engine.HOST_KEY_LEFT => "Left",
+        ui.engine.HOST_KEY_RIGHT => "Right",
+        ui.engine.HOST_KEY_HOME => "Home",
+        ui.engine.HOST_KEY_END => "End",
+        ui.engine.HOST_KEY_PAGE_UP => "PageUp",
+        ui.engine.HOST_KEY_PAGE_DOWN => "PageDown",
+        ui.engine.HOST_KEY_INSERT => "Insert",
+        ui.engine.HOST_KEY_F1 => "F1",
+        ui.engine.HOST_KEY_F2 => "F2",
+        ui.engine.HOST_KEY_F3 => "F3",
+        ui.engine.HOST_KEY_F4 => "F4",
+        ui.engine.HOST_KEY_F5 => "F5",
+        ui.engine.HOST_KEY_F6 => "F6",
+        ui.engine.HOST_KEY_F7 => "F7",
+        ui.engine.HOST_KEY_F8 => "F8",
+        ui.engine.HOST_KEY_F9 => "F9",
+        ui.engine.HOST_KEY_F10 => "F10",
+        ui.engine.HOST_KEY_F11 => "F11",
+        ui.engine.HOST_KEY_F12 => "F12",
+        _ => if key > 0 { std.text.from_scalar(key.to_u32()) } else { "?" },
+    }
+}
+
+/// The defaults with `[keys]` settings applied in order: a chord replaces whatever had it, and the command "none" removes it. Returns the problems, each naming the bad chord or command.
+pub fn with_settings(platform: ui.terminal.HostPlatform, keys: [(str, str)]) -> (Keymap, Vec<str>) {
+    let k = defaults(platform)
+    let problems: Vec<str> = []
+    for pair in keys {
+        let chord_text = pair.0
+        let cmd_text = pair.1
+        let chord = parse_chord(chord_text)
+        let trimmed = cmd_text.trim()
+        let name = std.text.ascii_lower_str(trimmed)
+        let remove = name == "none"
+        let command: Option<Command> = if remove { .None } else { command_named(name) }
+        if chord is .None {
+            let msg = "Unknown chord: "
+            msg.push(chord_text)
+            problems.push(msg)
+        }
+        if !remove && command is .None {
+            let msg = "Unknown command: "
+            msg.push(trimmed)
+            problems.push(msg)
+        }
+        if chord is .Some(ch) {
+            if remove {
+                remove_chord(mut k, ch)
+            } else if command is .Some(c) {
+                set_chord(mut k, ch, c)
+            }
+        }
+    }
+    (k, problems)
+}
+
+/// Plain key and shift flag after folding a reported `+` into Shift+= and shifted punctuation.
+priv fn canonical(c: Chord) -> Chord {
+    if c.key == '+' { return Chord { key: '=', shift: true, ..c } }
+    Chord { key: normalize_key(c.key, c.shift), ..c }
+}
+
+priv fn same_chord(a: Chord, b: Chord) -> bool { canonical(a) == canonical(b) }
+
+priv fn set_chord(mut k: Keymap, chord: Chord, command: Command) {
+    for i in 0..k.bindings.len() {
+        if same_chord(k.bindings[i].chord, chord) {
+            k.bindings[i] = Binding { chord, command }
+            return
+        }
+    }
+    k.bindings.push(Binding { chord, command })
+}
+
+priv fn remove_chord(mut k: Keymap, chord: Chord) {
+    for i in 0..k.bindings.len() {
+        if same_chord(k.bindings[i].chord, chord) {
+            let _ = k.bindings.try_remove(i)
+            return
+        }
+    }
+}
+
+/// The first chord bound to a command, for showing in the palette.
+pub fn Keymap.chord_for(k: Keymap, c: Command) -> Option<Chord> {
+    for b in k.bindings { if b.command == c { return .Some(b.chord) } }
+    .None
+}
 
 pub fn Keymap.find(k: Keymap, chord: Chord) -> Option<Command> {
-    for b in k.bindings { if b.chord == chord { return .Some(b.command) } }
+    let want = canonical(chord)
+    for b in k.bindings {
+        if canonical(b.chord) == want { return .Some(b.command) }
+    }
     .None
 }

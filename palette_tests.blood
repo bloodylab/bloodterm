@@ -1,0 +1,117 @@
+namespace bloodterm.palette
+
+priv fn sample() -> Vec<bloodterm.palette.Item> {
+    let out: Vec<bloodterm.palette.Item> = []
+    out.push(bloodterm.palette.Item { label: "New Tab", command: .NewTab })
+    out.push(bloodterm.palette.Item { label: "Close", command: .Close })
+    out.push(bloodterm.palette.Item { label: "Split Right", command: .SplitRight })
+    out.push(bloodterm.palette.Item { label: "Copy", command: .Copy })
+    out.push(bloodterm.palette.Item { label: "Clear Scrollback", command: .ClearScrollback })
+    out
+}
+
+test "empty query returns everything" {
+    let its = sample()
+    let got = bloodterm.palette.matches(bloodterm.palette.State {}, its)
+    assert got.len() == its.len()
+    for i in 0..its.len() { assert got[i] == i }
+}
+
+test "matching order" {
+    let its = sample()
+    let st = bloodterm.palette.State { query: "s" }
+    let got = bloodterm.palette.matches(st, its)
+    // "Split Right" starts with s (prefix), "Close" starts a word, "Clear Scrollback" starts a word.
+    assert got.len() == 3
+    assert got[0] == 2
+    let st2 = bloodterm.palette.State { query: "cl" }
+    let got2 = bloodterm.palette.matches(st2, its)
+    assert got2.len() == 2
+    assert got2[0] == 1
+    let st3 = bloodterm.palette.State { query: "sr" }
+    let got3 = bloodterm.palette.matches(st3, its)
+    assert got3.len() == 2
+    assert got3[0] == 2 && got3[1] == 4
+    let st4 = bloodterm.palette.State { query: "zzz" }
+    assert bloodterm.palette.matches(st4, its).len() == 0
+    let st5 = bloodterm.palette.State { query: "TAB" }
+    assert bloodterm.palette.matches(st5, its) == [0u64]
+}
+
+test "matching tiers" {
+    let its = sample()
+    // prefix beats word start: "cl" -> Close (prefix) before Clear Scrollback (word start)
+    let got = bloodterm.palette.matches(bloodterm.palette.State { query: "cl" }, its)
+    assert got.len() == 2 && got[0] == 1 && got[1] == 4
+    // adjacent beats scattered: "cb" in Clear Scrollback is adjacent? use "tab" (New Tab word start)
+    let got2 = bloodterm.palette.matches(bloodterm.palette.State { query: "ne" }, its)
+    assert got2.len() == 1 && got2[0] == 0
+    let got3 = bloodterm.palette.matches(bloodterm.palette.State { query: "nt" }, its)
+    assert got3.len() == 1 && got3[0] == 0
+}
+
+test "items exclude palette and select tab" {
+    let its = bloodterm.palette.items()
+    assert its.len() > 0
+    for it in its {
+        assert it.command != .Palette
+        assert it.command != .SelectTab { index: 0 }
+        assert it.label.len() > 0
+    }
+}
+
+test "key handling moves, wraps, runs, dismisses and backspaces" {
+    let its = sample()
+    let s = bloodterm.palette.State {}
+    let o = bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_DOWN, its)
+    assert o == .Stay && s.selected == 1
+    let _ = bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_UP, its)
+    assert s.selected == 0
+    let _ = bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_UP, its)
+    assert s.selected == its.len() - 1
+    let _ = bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_DOWN, its)
+    assert s.selected == 0
+    assert bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_ESCAPE, its) == .Dismiss
+    assert bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_ENTER, its) == .Run { command: .NewTab }
+    bloodterm.palette.State.insert(mut s, "cop")
+    assert s.query == "cop"
+    let _ = bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_BACKSPACE, its)
+    assert s.query == "co"
+    assert bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_ENTER, its) == .Run { command: .Copy }
+}
+
+test "empty result list" {
+    let its = sample()
+    let s = bloodterm.palette.State { query: "zzz" }
+    assert bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_ENTER, its) == .Stay
+    assert bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_DOWN, its) == .Stay
+    assert bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_UP, its) == .Stay
+    assert s.selected == 0
+}
+
+test "insert ignores control characters and backspace handles UTF-8" {
+    let s = bloodterm.palette.State {}
+    bloodterm.palette.State.insert(mut s, "a\tb\n")
+    assert s.query == "ab"
+    bloodterm.palette.State.insert(mut s, "é")
+    assert s.query == "abé"
+    let its = sample()
+    let _ = bloodterm.palette.State.key(mut s, ui.engine.HOST_KEY_BACKSPACE, its)
+    assert s.query == "ab"
+}
+
+test "clicks run rows, ignore the query and dismiss outside" {
+    let list = items()
+    let s = State {}
+    assert click(s, list, 800.0, 600.0, 400.0, TOP_PT + PAD_PT + QUERY_PT + 2.0) == .Run { command: .NewTab }
+    assert click(s, list, 800.0, 600.0, 400.0, TOP_PT + PAD_PT + QUERY_PT + ROW_PT + 2.0) == .Run { command: .Close }
+    assert click(s, list, 800.0, 600.0, 400.0, TOP_PT + PAD_PT + 2.0) == .Stay
+    assert click(s, list, 800.0, 600.0, 10.0, 200.0) == .Dismiss
+    assert click(s, list, 800.0, 600.0, 400.0, 590.0) == .Dismiss
+    s.selected = list.len() - 1
+    let last = TOP_PT + PAD_PT + QUERY_PT + ROW_PT * 9.0 + 2.0
+    assert click(s, list, 800.0, 600.0, 400.0, last) == .Run { command: .Quit }
+    // A tiny window still shows one row.
+    assert place(s, list.len(), 100.0, 60.0).rows == 1
+    assert place(State {}, 0, 800.0, 600.0).rows == 0
+}

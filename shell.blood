@@ -1,0 +1,345 @@
+/// How Bloodterm starts the user's shell and where it reports its folder.
+namespace bloodterm.shell
+
+/// Which shell program we are starting.
+@derive(Copy, Eq, Show)
+pub enum Kind { Zsh, Bash, Fish, Other }
+
+/// What the user's environment says. Empty strings mean "not set".
+pub struct Setup {
+    pub program: str
+    pub command: str = ""
+    pub integrate: bool = true
+    pub mac: bool = false
+    pub root: str = ""
+    pub zdotdir: str = ""
+    pub xdg_data_dirs: str = ""
+}
+
+/// How to start the shell. `files` are (path, content) pairs that must exist first.
+pub struct Plan {
+    pub program: str
+    pub args: Vec<str>
+    pub env: Vec<(str, str)>
+    pub files: Vec<(str, str)>
+}
+
+/// From the program's file name: "/bin/zsh" is Zsh, "-bash" and "bash-5.2" are Bash.
+pub fn kind_of(program: str) -> Kind {
+    let name = ascii_lower(file_name(program))
+    let start = 0
+    while start < name.len() && name.byte(start) == 45 { start += 1 }
+    let base: view str = name[start..]
+    if named(base, "zsh") { return .Zsh }
+    if named(base, "bash") { return .Bash }
+    if named(base, "fish") { return .Fish }
+    .Other
+}
+
+priv fn named(base: view str, name: str) -> bool {
+    if base.len() == name.len() { return base == name }
+    if base.len() <= name.len() { return false }
+    if !base.starts_with(name) { return false }
+    let next = base.byte(name.len())
+    next == 45 || (next >= 48 && next <= 57)
+}
+
+priv fn file_name(program: str) -> str {
+    let at = program.len()
+    let found = false
+    while at > 0 {
+        at -= 1
+        if program.byte(at) == 47 { found = true; break }
+    }
+    if found { return program[at + 1..].clone() }
+    program.clone()
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    for c in s.chars() {
+        if c >= 65 && c <= 90 { out.push(std.text.from_scalar(c + 32)) } else { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}
+
+/// How to start the shell, with integration files listed for the caller to write.
+pub fn plan(s: Setup) -> Plan {
+    let env: Vec<(str, str)> = [
+        ("TERM_PROGRAM", "bloodterm"),
+        ("TERM_PROGRAM_VERSION", bloodterm.VERSION),
+    ]
+    let program = s.program.clone()
+    let kind = kind_of(program)
+    if s.command.len() > 0 {
+        let args: Vec<str> = ["-c", s.command.clone()]
+        return Plan { program, args, env, files: [] }
+    }
+    let args: Vec<str> = if s.mac { ["-l"] } else { ["-i"] }
+    let files: Vec<(str, str)> = []
+    // zsh garbles non-ASCII bytes in a ZDOTDIR and would then skip the user's own files.
+    let safe = kind != .Zsh || (is_ascii(s.root) && is_ascii(s.zdotdir))
+    if s.integrate && s.root.len() > 0 && safe {
+        match kind {
+            .Zsh => {
+                let dir = std.path.join(s.root, "zsh")
+                files.push((std.path.join(dir, ".zshenv"), zsh_pass(".zshenv")))
+                files.push((std.path.join(dir, ".zprofile"), zsh_pass(".zprofile")))
+                files.push((std.path.join(dir, ".zshrc"), zsh_zshrc()))
+                files.push((std.path.join(dir, "integration.zsh"), ui.terminal.shell_integration_script(.Zsh)))
+                env.push(("ZDOTDIR", dir))
+                env.push(("BLOODTERM_ZDOTDIR", s.zdotdir.clone()))
+            }
+            .Bash => {
+                let dir = std.path.join(s.root, "bash")
+                args = ["--rcfile", std.path.join(dir, "bashrc"), "-i"]
+                files.push((std.path.join(dir, "bashrc"), bash_rc(std.path.join(dir, "integration.bash"))))
+                files.push((std.path.join(dir, "integration.bash"), ui.terminal.shell_integration_script(.Bash)))
+                if s.mac { env.push(("BLOODTERM_LOGIN", "1")) }
+            }
+            .Fish => {
+                let dir = std.path.join(s.root, "fish")
+                files.push((
+                    std.path.join(dir, "fish/vendor_conf.d/bloodterm.fish"),
+                    ui.terminal.shell_integration_script(.Fish),
+                ))
+                env.push(("XDG_DATA_DIRS", fish_data_dirs(s.xdg_data_dirs, dir)))
+            }
+            .Other => {}
+        }
+    }
+    Plan { program, args, env, files }
+}
+
+priv fn is_ascii(s: str) -> bool {
+    for c in s.chars() { if c > 127 { return false } }
+    true
+}
+
+priv fn fish_data_dirs(user: str, entry: str) -> str {
+    if user.len() == 0 {
+        return std.text.concat(std.text.concat(entry, ":"), "/usr/local/share:/usr/share")
+    }
+    let out = entry.clone()
+    for part in user.split(":") {
+        if part.len() == 0 || part == entry { continue }
+        out.push(":")
+        out.push(part)
+    }
+    out
+}
+
+/// Where our shell files go: `$XDG_CACHE_HOME/bloodterm/shell`, else the user's cache directory.
+pub fn root(mac: bool) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(x) && x.len() > 0 {
+        return .Some(std.path.join(x, "bloodterm/shell"))
+    }
+    if std.sys.Env.var("HOME") is .Some(h) && h.len() > 0 {
+        if mac { return .Some(std.path.join(h, "Library/Caches/bloodterm/shell")) }
+        return .Some(std.path.join(h, ".cache/bloodterm/shell"))
+    }
+    .None
+}
+
+/// Plans from the real environment and writes the files, skipping any that already have the right content.
+/// If a file can't be written, returns the plan without integration.
+pub fn prepare(program: str, command: str, integrate: bool, mac: bool) -> Plan
+    needs { std.sys.Env, std.sys.Fs }
+{
+    let base = Setup {
+        program: program.clone(),
+        command: command.clone(),
+        integrate,
+        mac,
+        root: root(mac) ?? "",
+        zdotdir: std.sys.Env.var("ZDOTDIR") ?? "",
+        xdg_data_dirs: std.sys.Env.var("XDG_DATA_DIRS") ?? "",
+    }
+    let p = plan(base.clone())
+    if p.files.len() == 0 { return p }
+    if write_files(p.files) { return p }
+    plan(Setup {
+        program: program.clone(),
+        command: command.clone(),
+        integrate: false,
+        mac,
+        root: base.root.clone(),
+        zdotdir: base.zdotdir.clone(),
+        xdg_data_dirs: base.xdg_data_dirs.clone(),
+    })
+}
+
+priv fn write_files(files: [(str, str)]) -> bool needs { std.sys.Fs } {
+    for f in files {
+        if !ensure_file(f.0, f.1) { return false }
+    }
+    true
+}
+
+priv fn ensure_file(path: str, content: str) -> bool needs { std.sys.Fs } {
+    let same: bool = try {
+        let old = std.sys.Fs.read_text(path)?
+        old == content
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.Malformed { .. } => false,
+    }
+    if same { return true }
+    let dir = dir_of(path)
+    if dir.len() > 0 {
+        let made: bool = try {
+            std.sys.Fs.make_dir_all(dir)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !made { return false }
+    }
+    try {
+        std.sys.write_text(path, content)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn dir_of(path: str) -> str {
+    let at = path.len()
+    while at > 0 {
+        at -= 1
+        if path.byte(at) == 47 {
+            if at == 0 { return "/" }
+            return path[0..at].clone()
+        }
+    }
+    ""
+}
+
+/// The folder in an OSC 7 report, or None for another host, bad escapes, or a relative path.
+pub fn folder_from_report(report: str, host: str) -> Option<str> {
+    if report.len() == 0 { return .None }
+    if is_file_uri(report) {
+        let slash = 7
+        let found = false
+        while slash < report.len() {
+            if report.byte(slash) == 47 { found = true; break }
+            slash += 1
+        }
+        if !found { return .None }
+        let report_host: view str = report[7..slash]
+        if !host_is_local(report_host, host) { return .None }
+        let path: view str = report[slash..]
+        if path.len() == 0 || path.byte(0) != 47 { return .None }
+        return percent_decode(path)
+    }
+    if report.byte(0) == 47 { return .Some(report.clone()) }
+    .None
+}
+
+priv fn is_file_uri(report: str) -> bool {
+    if report.len() < 7 { return false }
+    let scheme = ascii_lower(report[0..7].clone())
+    scheme == "file://"
+}
+
+priv fn host_is_local(report_host: str, machine: str) -> bool {
+    if report_host.len() == 0 { return true }
+    let rh = strip_local(ascii_lower(report_host))
+    if rh == "localhost" { return true }
+    rh == strip_local(ascii_lower(machine))
+}
+
+priv fn strip_local(name: str) -> str {
+    if name.ends_with(".local") { return name[0..name.len() - 6].clone() }
+    name.clone()
+}
+
+priv fn percent_decode(path: view str) -> Option<str> {
+    let out: Vec<u8> = []
+    let i = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == 37 {
+            if i + 2 >= path.len() { return .None }
+            let hi = hex_digit(path.byte(i + 1))
+            let lo = hex_digit(path.byte(i + 2))
+            match (hi, lo) {
+                (.Some(h), .Some(l)) => {
+                    out.push(h * 16 + l)
+                    i += 3
+                }
+                _ => return .None,
+            }
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    let text: Option<str> = try {
+        .Some(std.text.from_utf8_slice(out.view_of())?)
+    } catch { std.Malformed { .. } => .None }
+    text
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    if b >= 65 && b <= 70 { return .Some(b - 55) }
+    if b >= 97 && b <= 102 { return .Some(b - 87) }
+    .None
+}
+
+// --- shell files ------------------------------------------------------------
+
+/// Runs the user's own startup file `name` with their ZDOTDIR in place, then puts ours back so
+/// zsh reads our next file. A .zshenv may choose a ZDOTDIR of its own, so that is kept.
+priv fn zsh_pass(name: str) -> str {
+    r##"# Bloodterm runs your own __NAME__ from here.
+__bloodterm_dir="$ZDOTDIR"
+if [[ -n "${BLOODTERM_ZDOTDIR:-}" ]]; then export ZDOTDIR="$BLOODTERM_ZDOTDIR"; else unset ZDOTDIR; fi
+if [[ -f "${ZDOTDIR:-$HOME}/__NAME__" && ! "${ZDOTDIR:-$HOME}/__NAME__" -ef "$__bloodterm_dir/__NAME__" ]]; then
+    . "${ZDOTDIR:-$HOME}/__NAME__"
+fi
+export BLOODTERM_ZDOTDIR="${ZDOTDIR:-}"
+export ZDOTDIR="$__bloodterm_dir"
+unset __bloodterm_dir
+"##
+    .replace("__NAME__", name)
+}
+
+/// After this file zsh uses the user's ZDOTDIR again, so it finds their .zlogin and .zlogout itself.
+priv fn zsh_zshrc() -> str {
+    r##"# Bloodterm runs your own .zshrc from here, then adds its prompt hooks.
+__bloodterm_dir="$ZDOTDIR"
+if [[ -n "${BLOODTERM_ZDOTDIR:-}" ]]; then export ZDOTDIR="$BLOODTERM_ZDOTDIR"; else unset ZDOTDIR; fi
+unset BLOODTERM_ZDOTDIR
+# The system's zshrc may already have pointed the history file at our folder.
+if [[ "${HISTFILE:-}" == "$__bloodterm_dir"/* ]]; then HISTFILE="${ZDOTDIR:-$HOME}/${HISTFILE##*/}"; fi
+if [[ -f "${ZDOTDIR:-$HOME}/.zshrc" && ! "${ZDOTDIR:-$HOME}/.zshrc" -ef "$__bloodterm_dir/.zshrc" ]]; then
+    . "${ZDOTDIR:-$HOME}/.zshrc"
+fi
+if [[ -f "$__bloodterm_dir/integration.zsh" ]]; then . "$__bloodterm_dir/integration.zsh"; fi
+unset __bloodterm_dir
+"##
+}
+
+priv fn bash_rc(integration: str) -> str {
+    let quoted = single_quote(integration)
+    r##"# Bloodterm's bash startup file. Reads the user's profile or rc, then loads hooks.
+if [ "${BLOODTERM_LOGIN:-0}" = "1" ]; then
+    if [ -r /etc/profile ]; then . /etc/profile; fi
+    if [ -r "$HOME/.bash_profile" ]; then
+        . "$HOME/.bash_profile"
+    elif [ -r "$HOME/.bash_login" ]; then
+        . "$HOME/.bash_login"
+    elif [ -r "$HOME/.profile" ]; then
+        . "$HOME/.profile"
+    fi
+else
+    if [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
+fi
+if [ -r __BLOODTERM_INTEGRATION__ ]; then
+    . __BLOODTERM_INTEGRATION__
+fi
+unset BLOODTERM_LOGIN
+"##
+    .replace("__BLOODTERM_INTEGRATION__", quoted)
+}
+
+/// Wraps `s` in single quotes for a POSIX shell.
+priv fn single_quote(s: str) -> str { std.text.concat(std.text.concat("'", s.replace("'", "'\\''")), "'") }

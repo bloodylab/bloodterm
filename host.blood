@@ -44,6 +44,8 @@ struct Term {
     title: str
     /// The folder the shell last reported. New panes start there.
     folder: str = ""
+    /// It rang while its tab was hidden.
+    rang: bool = false
 }
 
 struct Shell {
@@ -64,6 +66,10 @@ struct Screen {
     h: f32
     lead: f32
     notice: str = ""
+    keymap: bloodterm.keymap.Keymap
+    platform: ui.terminal.HostPlatform
+    /// The command palette, while it is open.
+    palette: Option<bloodterm.palette.State> = .None
 }
 
 struct App {
@@ -74,11 +80,11 @@ struct App {
     config: bloodterm.config.Config
     config_path: Option<str>
     theme_override: Option<str>
-    keymap: bloodterm.keymap.Keymap
     theme_kind: ui.terminal.ThemeKind
     font_size: f32
     faces: Faces
-    platform: ui.terminal.HostPlatform
+    /// This machine, to tell a local folder from one on an ssh host.
+    machine: str
     limits: ui.terminal.KittyTransferLimits
     x: f32 = 0.0
     y: f32 = 0.0
@@ -121,7 +127,10 @@ priv fn rect_of(s: Screen, id: u64) -> Option<bloodterm.layout.Rect> {
 priv fn bar(s: Screen) -> bloodterm.chrome.Bar {
     let titles: Vec<str> = []
     for t in s.tabs {
-        titles.push(if term_at(s, t.focused) is .Some(i) { s.terms[i].title.clone() } else { "" })
+        let title = if term_at(s, t.focused) is .Some(i) { s.terms[i].title.clone() } else { "" }
+        let rang = false
+        for id in t.terms() { if term_at(s, id) is .Some(i) && s.terms[i].rang { rang = true } }
+        titles.push(if rang { "● $title" } else { title })
     }
     bloodterm.chrome.Bar { titles, active: s.active, width: s.w, lead: s.lead, theme: s.theme.clone() }
 }
@@ -154,6 +163,7 @@ priv fn draw(s: Screen, mut v: ui.View<u8>) {
             }
         }
         v.col("notice", ui.Box { w: .Fill, h: .Fill }) { mut v => bloodterm.chrome.draw_notice(s.notice, s.theme, s.w, s.h, mut v) }
+        if s.palette is .Some(p) { bloodterm.palette.draw(p, bloodterm.palette.items(), s.keymap, s.platform, s.theme, s.w, s.h, mut v) }
     }
 }
 
@@ -165,26 +175,30 @@ priv fn shell_path(c: bloodterm.config.Config) -> str needs { std.sys.Env } {
     "/bin/sh"
 }
 
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 { return false }
+    try { std.sys.Fs.stat(path)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+}
+
 /// Starts a shell sized for `size`. Returns its id, or a message for the user.
 priv fn open_term(mut a: App, sh: ui.Window, command: str, dir: str, now: u64) -> Result<u64, str>
-    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Env }
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs }
 {
     let area = body(a.s)
     let size = a.s.metrics.grid_for(area.w, area.h)
-    let program = shell_path(a.config)
-    let args: Vec<str> = if command.len() > 0 { ["-c", command.clone()] } else { ["-l"] }
-    let cwd = if dir.len() > 0 { dir.clone() } else { std.sys.Env.var("HOME") ?? "" }
-    let env: Vec<(str, str)> = [("TERM_PROGRAM", "bloodterm"), ("TERM_PROGRAM_VERSION", bloodterm.VERSION)]
-    let started: Result<ui.terminal.LocalSession, std.sys.IoError> = try ui.terminal.LocalSession.spawn_with_env(program, args, cwd, size, env)
+    let how = bloodterm.shell.prepare(shell_path(a.config), command, a.config.shell_integration, a.s.platform is .MacOs)
+    let program = how.program.clone()
+    let cwd = if is_folder(dir) { dir.clone() } else { std.sys.Env.var("HOME") ?? "" }
+    let started: Result<ui.terminal.LocalSession, std.sys.IoError> = try ui.terminal.LocalSession.spawn_with_env(program, how.args, cwd, size, how.env)
     match move started {
         .Err(e) => .Err("Could not start $program: $e")
         .Ok(shell) => {
             let wake: Option<ui.FdWake> = if shell.wait_handle().as_raw_fd() is .Some(fd) { sh.watch_fd(fd, EV_SHELL) } else { .None }
-            let pane = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, a.theme_kind, a.config.scrollback, a.platform)
+            let pane = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, a.theme_kind, a.config.scrollback, a.s.platform)
             style_pane(a, mut pane, sh.has_cap(ui.CAP_ICONS))
             let id = a.next_id
             a.next_id += 1
-            a.s.terms.push(Term { id, pane: move pane, title: "Terminal" })
+            a.s.terms.push(Term { id, pane: move pane, title: "Terminal", folder: cwd.clone() })
             a.shells.push(Shell { io: move shell, wake: move wake })
             .Ok(id)
         }
@@ -243,7 +257,13 @@ priv fn perform(mut a: App, i: u64, sh: ui.Window, mut actions: Vec<ui.terminal.
             .OpenLink(.Url(url)) => if asked && ui.terminal.is_safe_uri_scheme(url) { let _ = try ui.desktop.open_url(url) }
             .OpenLink(.File { path, .. }) => if asked { let _ = try ui.desktop.reveal_file(path) }
             .TitleChanged(t) => { a.s.terms[i].title = move t; a.dirty = true }
-            .Bell | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => {}
+            .CwdChanged(report) => if bloodterm.shell.folder_from_report(report, a.machine) is .Some(dir) { a.s.terms[i].folder = dir }
+            .Bell => if !(a.s.active < a.s.tabs.len() && a.s.tabs[a.s.active].terms().contains(a.s.terms[i].id)) { a.s.terms[i].rang = true; a.dirty = true }
+            .OscExt(.Notification { title, body }) => {
+                let text = if title.len() > 0 && body.len() > 0 { "$title: $body" } else { "$title$body" }
+                say(mut a, text, now)
+            }
+            .OscExt(_) | .TmuxControl(_) => {}
         }
     }
 }
@@ -319,13 +339,14 @@ priv fn focus_pane(mut a: App, sh: ui.Window, id: u64, now: u64) needs { ui.Wind
 priv fn show_tab(mut a: App, sh: ui.Window, index: u64, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {
     if index >= a.s.tabs.len() { return }
     a.s.active = index
+    for id in a.s.tabs[index].terms() { if term_at(a.s, id) is .Some(i) { a.s.terms[i].rang = false } }
     fit_panes(mut a, sh, now)
     let id = a.s.tabs[index].focused
     focus_pane(mut a, sh, id, now)
 }
 
 priv fn new_tab(mut a: App, sh: ui.Window, command: str, dir: str, now: u64)
-    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env }
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs }
 {
     match open_term(mut a, sh, command, dir, now) {
         .Ok(id) => {
@@ -337,12 +358,15 @@ priv fn new_tab(mut a: App, sh: ui.Window, command: str, dir: str, now: u64)
     }
 }
 
+/// The folder the focused shell is in.
+priv fn here(s: Screen) -> str { if focused(s) is .Some(i) { s.terms[i].folder.clone() } else { "" } }
+
 priv fn split(mut a: App, sh: ui.Window, axis: bloodterm.layout.Axis, now: u64)
-    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env }
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs }
 {
     if a.s.active >= a.s.tabs.len() { return }
     let from = a.s.tabs[a.s.active].focused
-    match open_term(mut a, sh, "", "", now) {
+    match open_term(mut a, sh, "", here(a.s), now) {
         .Ok(id) => {
             let _ = a.s.tabs[a.s.active].split(from, axis, id)
             fit_panes(mut a, sh, now)
@@ -388,7 +412,7 @@ priv fn command(mut a: App, mut sh: ui.Window, c: bloodterm.keymap.Command, now:
 {
     let n = a.s.tabs.len()
     match c {
-        .NewTab => new_tab(mut a, sh, "", "", now)
+        .NewTab => { let dir = here(a.s); new_tab(mut a, sh, "", dir, now) }
         .Close => if a.s.active < n { let id = a.s.tabs[a.s.active].focused; close_term(mut a, mut sh, id, now) }
         .NextTab => if n > 0 { let to = (a.s.active + 1) % n; show_tab(mut a, sh, to, now) }
         .PrevTab => if n > 0 { let to = (a.s.active + n - 1) % n; show_tab(mut a, sh, to, now) }
@@ -406,7 +430,7 @@ priv fn command(mut a: App, mut sh: ui.Window, c: bloodterm.keymap.Command, now:
         .Focus { dir } => if a.s.active < n && a.s.tabs[a.s.active].neighbor(body(a.s), dir) is .Some(id) { focus_pane(mut a, sh, id, now) }
         .ToggleZoom => if a.s.active < n { a.s.tabs[a.s.active].toggle_zoom(); fit_panes(mut a, sh, now) }
         .ReloadConfig => reload(mut a, mut sh, now)
-        .Palette => {}
+        .Palette => { a.s.palette = if a.s.palette is .Some { .None } else { .Some(bloodterm.palette.State {}) }; a.dirty = true }
     }
 }
 
@@ -436,6 +460,9 @@ priv fn apply_config(mut a: App, mut sh: ui.Window) -> Vec<str> needs { ui.Windo
     if a.config.font_family.len() > 0 && !sh.font(ui.FACE_MONO, a.config.font_family, 0) {
         problems.push("font ${a.config.font_family} was not found")
     }
+    let (keys, bad) = bloodterm.keymap.with_settings(a.s.platform, a.config.keys)
+    a.s.keymap = keys
+    for b in bad { problems.push(b.clone()) }
     a.dirty = true
     problems
 }
@@ -475,18 +502,19 @@ priv fn route(mut a: App, mut sh: ui.Window, mut scene: ui.Scene<u8>, ev: ui.eng
         set_font_size(mut a, sh, size, now)
         return
     }
-    let mods = ui.terminal.mods_from_host_for(ev.mods, a.platform)
+    let mods = ui.terminal.mods_from_host_for(ev.mods, a.s.platform)
     if ev.kind == ui.engine.EV_KEY {
         let letter = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
         let chord = bloodterm.keymap.Chord { key: letter, ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift, super_key: mods.super_key }
-        if a.keymap.find(chord) is .Some(c) { command(mut a, mut sh, c, now); return }
+        if a.s.keymap.find(chord) is .Some(c) { command(mut a, mut sh, c, now); return }
     }
     let pointer = ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_MOVE
     if pointer { a.x = points(ev.a); a.y = points(ev.b) }
+    if a.s.palette is .Some && ask_palette(mut a, mut sh, ev, now) { return }
     if ev.kind == ui.engine.EV_DOWN && a.y < bloodterm.chrome.BAR_PT {
         match bloodterm.chrome.bar_hit(bar(a.s), a.x, a.y) {
             .Tab { index } => show_tab(mut a, sh, index, now)
-            .CloseTab { index } => if index < a.s.tabs.len() { let id = a.s.tabs[index].focused; close_term(mut a, mut sh, id, now) }
+            .CloseTab { index } => if index < a.s.tabs.len() { for id in a.s.tabs[index].terms() { close_term(mut a, mut sh, id, now) } }
             .NewTab => command(mut a, mut sh, .NewTab, now)
             .Empty => {}
         }
@@ -522,7 +550,7 @@ priv fn route(mut a: App, mut sh: ui.Window, mut scene: ui.Scene<u8>, ev: ui.eng
     let context = ui.terminal.InputContext {
         overlay_open: !(a.s.terms[i].pane.overlay is .None)
         has_selection: a.s.terms[i].pane.selection is .Some
-        platform: a.platform
+        platform: a.s.platform
     }
     let text = typed_text(sh, ev.kind)
     let input = ui.terminal.translate_host_event(local, a.s.metrics, a.s.terms[i].pane.term.size(), a.x - r.x, a.y - r.y, context, text, mut tracker)
@@ -531,6 +559,27 @@ priv fn route(mut a: App, mut sh: ui.Window, mut scene: ui.Scene<u8>, ev: ui.eng
         a.s.terms[i].pane.handle_input(what, now, mut acts)
         perform(mut a, i, sh, mut acts, now, true)
     }
+}
+
+/// Gives the open palette an event. Returns false for the ones panes still need.
+priv fn ask_palette(mut a: App, mut sh: ui.Window, ev: ui.engine.HostEvent, now: u64) -> bool
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs }
+{
+    let .Some(p) = a.s.palette.clone() else { return false }
+    let kind = ev.kind
+    // Panes keep track of focus and modifiers. An open button must also be let go.
+    if kind == ui.engine.EV_FOCUS || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_MODS || kind == ui.engine.EV_KEY_UP { return false }
+    if kind == ui.engine.EV_UP && (a.grab is .Some || a.drag is .Some) { return false }
+    let items = bloodterm.palette.items()
+    let result: bloodterm.palette.Outcome = .Stay
+    if kind == ui.engine.EV_KEY { result = p.key(ev.a, items) }
+    if kind == ui.engine.EV_TEXT && ev.b >= 32 && !(ev.b >= 0xF700 && ev.b <= 0xF8FF) { p.insert(std.text.from_scalar(ev.b.to_u32())) }
+    if kind == ui.engine.EV_COMMIT { p.insert(typed_text(sh, kind)) }
+    if kind == ui.engine.EV_DOWN { result = bloodterm.palette.click(p, items, a.s.w, a.s.h, a.x, a.y) }
+    a.s.palette = if result is .Stay { .Some(p) } else { .None }
+    a.dirty = true
+    if result is .Run { command: c } { command(mut a, mut sh, c, now) }
+    true
 }
 
 /// Moves the line between two panes. Returns true if the pointer is busy with a line.
@@ -620,10 +669,10 @@ pub fn run(o: Options) -> u8
     }
     let faces = bind_faces(mut sh)
     let a = App {
-        s: Screen { terms: [], tabs: [], theme: ui.terminal.Theme.dark(), metrics: base, w, h, lead: if platform is .MacOs { bloodterm.chrome.MAC_LEAD_PT } else { 8.0 } }
+        s: Screen { terms: [], tabs: [], theme: ui.terminal.Theme.dark(), metrics: base, w, h, keymap: bloodterm.keymap.defaults(platform), platform, lead: if platform is .MacOs { bloodterm.chrome.MAC_LEAD_PT } else { 8.0 } }
         shells: []
-        config: o.config.clone(), config_path: o.config_path.clone(), theme_override: o.theme.clone(), keymap: bloodterm.keymap.defaults(platform)
-        theme_kind: .Dark, font_size: o.config.font_size, faces, platform
+        config: o.config.clone(), config_path: o.config_path.clone(), theme_override: o.theme.clone()
+        theme_kind: .Dark, font_size: o.config.font_size, faces, machine: try { std.sys.Env.hostname()? } catch { std.sys.IoError { .. } => "" }
         limits: ui.terminal.KittyTransferLimits.local_with_tmpdir(std.sys.Env.var("TMPDIR"))
     }
     let problems = apply_config(mut a, mut sh)

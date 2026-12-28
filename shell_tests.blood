@@ -1,0 +1,201 @@
+/// Tests for shell startup plans and folder reports.
+namespace bloodterm.shell
+
+priv fn env_of(p: Plan, key: str) -> Option<str> {
+    for e in p.env {
+        if e.0 == key { return .Some(e.1.clone()) }
+    }
+    .None
+}
+
+priv fn file_of(p: Plan, path: str) -> Option<str> {
+    for f in p.files {
+        if f.0 == path { return .Some(f.1.clone()) }
+    }
+    .None
+}
+
+priv fn has_term(p: Plan) -> bool {
+    (env_of(p, "TERM_PROGRAM") ?? "") == "bloodterm" && (env_of(p, "TERM_PROGRAM_VERSION") ?? "") == bloodterm.VERSION
+}
+
+test "kind_of recognizes paths, login dashes and versions" {
+    assert kind_of("/bin/zsh") == .Zsh
+    assert kind_of("zsh") == .Zsh
+    assert kind_of("-zsh") == .Zsh
+    assert kind_of("/usr/local/bin/zsh-5.9") == .Zsh
+    assert kind_of("-bash") == .Bash
+    assert kind_of("bash-5.2") == .Bash
+    assert kind_of("/opt/homebrew/bin/bash") == .Bash
+    assert kind_of("fish") == .Fish
+    assert kind_of("/usr/bin/fish-3.7") == .Fish
+    assert kind_of("/bin/sh") == .Other
+    assert kind_of("") == .Other
+    assert kind_of("/bin/bashful") == .Other
+}
+
+test "plan with a command ignores integration on every kind and system" {
+    for mac in [false, true] {
+        for prog in ["/bin/zsh", "/bin/bash", "/usr/bin/fish", "/bin/sh"] {
+            let p = plan(Setup { program: prog.clone(), command: "echo hi", integrate: true, mac, root: "/r", zdotdir: "/z" })
+            assert p.program == prog
+            assert p.args.len() == 2 && p.args[0] == "-c" && p.args[1] == "echo hi"
+            assert p.files.len() == 0
+            assert has_term(p)
+        }
+    }
+}
+
+test "zsh plan on both systems writes all four files and sets zdotdir" {
+    for mac in [false, true] {
+        let root = "/tmp/cache with 'quotes'"
+        let p = plan(Setup { program: "/bin/zsh", mac, root: root.clone(), zdotdir: "/home/u/.config/zsh" })
+        assert p.args == if mac { ["-l"] } else { ["-i"] }
+        assert env_of(p, "ZDOTDIR") == .Some(std.path.join(root, "zsh"))
+        assert env_of(p, "BLOODTERM_ZDOTDIR") == .Some("/home/u/.config/zsh")
+        assert has_term(p)
+        assert p.files.len() == 4
+        assert file_of(p, std.path.join(root, "zsh/.zshenv")) is .Some
+        assert file_of(p, std.path.join(root, "zsh/.zprofile")) is .Some
+        assert file_of(p, std.path.join(root, "zsh/.zshrc")) is .Some
+        assert file_of(p, std.path.join(root, "zsh/integration.zsh")) == .Some(ui.terminal.shell_integration_script(.Zsh))
+        let zshrc = file_of(p, std.path.join(root, "zsh/.zshrc")) ?? ""
+        assert zshrc.contains("ZDOTDIR") && zshrc.contains("BLOODTERM_ZDOTDIR")
+    }
+}
+
+test "bash plan uses rcfile on both systems and login on mac only" {
+    for mac in [false, true] {
+        let root = "/tmp/خانه's root"
+        let p = plan(Setup { program: "-bash", mac, root: root.clone() })
+        assert p.args.len() == 3
+        assert p.args[0] == "--rcfile"
+        assert p.args[1] == std.path.join(root, "bash/bashrc")
+        assert p.args[2] == "-i"
+        assert has_term(p)
+        assert p.files.len() == 2
+        assert file_of(p, std.path.join(root, "bash/bashrc")) is .Some
+        assert file_of(p, std.path.join(root, "bash/integration.bash")) == .Some(ui.terminal.shell_integration_script(.Bash))
+        assert (file_of(p, std.path.join(root, "bash/bashrc")) ?? "").contains("if [ -r '/tmp/خانه'\\''s root/bash/integration.bash' ]")
+        assert env_of(p, "BLOODTERM_LOGIN") == if mac { .Some("1") } else { .None }
+    }
+}
+
+test "fish plan prepends root once to XDG_DATA_DIRS" {
+    let root = "/cache"
+    let a = plan(Setup { program: "fish", root: root.clone() })
+    assert a.args == ["-i"]
+    assert env_of(a, "XDG_DATA_DIRS") == .Some("/cache/fish:/usr/local/share:/usr/share")
+    assert file_of(a, "/cache/fish/fish/vendor_conf.d/bloodterm.fish") == .Some(ui.terminal.shell_integration_script(.Fish))
+
+    let b = plan(Setup { program: "fish", root: root.clone(), xdg_data_dirs: "/opt/share:/usr/share" })
+    assert env_of(b, "XDG_DATA_DIRS") == .Some("/cache/fish:/opt/share:/usr/share")
+
+    let c = plan(Setup { program: "fish", root, xdg_data_dirs: "/cache/fish:/opt/share" })
+    assert env_of(c, "XDG_DATA_DIRS") == .Some("/cache/fish:/opt/share")
+}
+
+test "other shells and disabled integration get no files" {
+    let other = plan(Setup { program: "/bin/sh", root: "/cache", integrate: true, mac: true })
+    assert other.args == ["-l"]
+    assert other.files.len() == 0
+    assert env_of(other, "ZDOTDIR") is .None
+    assert has_term(other)
+
+    let off = plan(Setup { program: "/bin/zsh", root: "/cache", integrate: false, mac: true })
+    assert off.files.len() == 0
+    assert env_of(off, "ZDOTDIR") is .None
+
+    let empty = plan(Setup { program: "/bin/zsh", root: "", integrate: true, mac: false })
+    assert empty.files.len() == 0
+}
+
+test "root prefers XDG_CACHE_HOME and falls back by system" {
+    provide { std.sys.Env.Test } {
+        assert root(true) is .None
+        std.sys.Env.Test.set("HOME", "/home/u")
+        assert root(true) == .Some("/home/u/Library/Caches/bloodterm/shell")
+        assert root(false) == .Some("/home/u/.cache/bloodterm/shell")
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/xdg")
+        assert root(true) == .Some("/xdg/bloodterm/shell")
+        assert root(false) == .Some("/xdg/bloodterm/shell")
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "")
+        assert root(false) == .Some("/home/u/.cache/bloodterm/shell")
+    }
+}
+
+test "prepare writes files in memory and keeps existing ones" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        std.sys.Env.Test.set("ZDOTDIR", "/home/u/.config/zsh")
+        let p = prepare("/bin/zsh", "", true, false)
+        assert p.files.len() == 4
+        assert (env_of(p, "ZDOTDIR") ?? "") == "/home/u/.cache/bloodterm/shell/zsh"
+        let content = std.sys.Fs.read_text("/home/u/.cache/bloodterm/shell/zsh/.zshrc")?
+        assert content == (file_of(p, "/home/u/.cache/bloodterm/shell/zsh/.zshrc") ?? "")
+        std.sys.write_text("/home/u/.cache/bloodterm/shell/zsh/.zshrc", "stale")?
+        let again = prepare("/bin/zsh", "", true, false)
+        assert again.files.len() == 4
+        assert std.sys.Fs.read_text("/home/u/.cache/bloodterm/shell/zsh/.zshrc")? == content
+    }
+}
+
+test "prepare falls back to no integration when a file cannot be written" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/home/u/blocked")
+        std.sys.Fs.make_dir_all("/home/u")?
+        std.sys.write_text("/home/u/blocked", "a file, not a dir")?
+        let p = prepare("/bin/zsh", "", true, false)
+        assert p.files.len() == 0
+        assert env_of(p, "ZDOTDIR") is .None
+        assert env_of(p, "TERM_PROGRAM") == .Some("bloodterm")
+    }
+}
+
+test "prepare with a command writes nothing" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        let p = prepare("/bin/bash", "echo hi", true, false)
+        assert p.files.len() == 0
+        assert p.args == ["-c", "echo hi"]
+    }
+}
+
+test "folder_from_report accepts local file uris and plain absolute paths" {
+    assert folder_from_report("file://host/a%20b", "host") == .Some("/a b")
+    assert folder_from_report("file:///tmp/x", "host") == .Some("/tmp/x")
+    assert folder_from_report("file://localhost/tmp/x", "host") == .Some("/tmp/x")
+    assert folder_from_report("file://HOST/tmp/x", "host") == .Some("/tmp/x")
+    assert folder_from_report("file://host.local/tmp/x", "host") == .Some("/tmp/x")
+    assert folder_from_report("file://host/tmp/x", "HOST.LOCAL") == .Some("/tmp/x")
+    assert folder_from_report("/plain/abs", "host") == .Some("/plain/abs")
+    assert folder_from_report("/a%20b", "host") == .Some("/a%20b")
+}
+
+test "folder_from_report decodes percent-encoded Persian and other UTF-8" {
+    let encoded = "/%D8%AF%D8%A7%D9%86%D8%B4%DA%AF%D8%A7%D9%87/%D9%85%D9%86"
+    assert folder_from_report(std.text.concat("file://host", encoded), "host") == .Some("/دانشگاه/من")
+    assert folder_from_report("file://host/a%2Fb", "host") == .Some("/a/b")
+    assert folder_from_report("file://host/%E2%9C%93", "host") == .Some("/✓")
+}
+
+test "folder_from_report rejects other hosts, bad escapes and relative paths" {
+    assert folder_from_report("file://other/a", "host") is .None
+    assert folder_from_report("file://other.local/a", "host") is .None
+    assert folder_from_report("file://host/%", "host") is .None
+    assert folder_from_report("file://host/%2", "host") is .None
+    assert folder_from_report("file://host/%zz", "host") is .None
+    assert folder_from_report("file://host/%FF", "host") is .None
+    assert folder_from_report("relative/path", "host") is .None
+    assert folder_from_report("", "host") is .None
+    assert folder_from_report("file://host", "host") is .None
+    assert folder_from_report("http://host/a", "host") is .None
+}
+
+test "zsh starts plainly when its folder is not ASCII" {
+    let p = plan(Setup { program: "/bin/zsh", mac: true, root: "/tmp/خانه" })
+    assert p.files.len() == 0
+    assert p.args == ["-l"]
+    assert env_of(p, "ZDOTDIR") is .None
+}

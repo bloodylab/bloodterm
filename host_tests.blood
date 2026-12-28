@@ -46,3 +46,9 @@ test "a bad theme shows a notice" {
         provide { ui.desktop.Host.Live } { assert picture("notice", Options { command: "echo hi", theme: .Some("no-such-theme") }) == 0 }
     }
 }
+
+test "the palette opens over the panes" {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } { assert picture("palette", Options { steps: [.SplitRight, .Palette] }) == 0 }
+    }
+}

@@ -6,9 +6,176 @@ pub struct State { pub query: str = "", pub selected: u64 = 0 }
 
 pub struct Item { pub label: str, pub command: bloodterm.keymap.Command }
 
-/// Items that match `s.query`, best first.
-pub fn matches(_s: State, items: [Item]) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for i in 0..items.len() { out.push(i) }
+/// Every command worth listing, in a sensible order, without `Palette` itself and without SelectTab.
+pub fn items() -> Vec<Item> {
+    let out: Vec<Item> = []
+    let cmds: Vec<bloodterm.keymap.Command> = [
+        .NewTab, .Close, .NextTab, .PrevTab,
+        .SplitRight, .SplitDown,
+        .Focus { dir: .Left }, .Focus { dir: .Right }, .Focus { dir: .Up }, .Focus { dir: .Down },
+        .ToggleZoom, .FontBigger, .FontSmaller, .FontReset,
+        .Copy, .Paste, .Find, .ClearScrollback, .ReloadConfig, .Quit,
+    ]
+    for c in cmds {
+        out.push(Item { label: bloodterm.keymap.Command.label(c).clone(), command: c })
+    }
     out
+}
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Stay, Dismiss, Run { command: bloodterm.keymap.Command } }
+
+/// Items that match `s.query`, best first.
+pub fn matches(s: State, items: [Item]) -> Vec<u64> {
+    let q = std.text.ascii_lower_str(s.query.trim())
+    let out: Vec<u64> = []
+    if q.len() == 0 {
+        for i in 0..items.len() { out.push(i) }
+        return out
+    }
+    let scored: Vec<(u64, u64)> = []
+    for i in 0..items.len() {
+        if fuzzy_score(items[i].label, q) is .Some(tier) {
+            scored.push((tier, i))
+        }
+    }
+    scored.sort_by { a, b => match a.0.cmp(b.0) { .Equal => a.1.cmp(b.1), o => o } }
+    for pair in scored { out.push(pair.1) }
+    out
+}
+
+/// Lower tier is better: 0 prefix, 1 start of a word, 2 letters next to each other, 3 scattered.
+priv fn fuzzy_score(label: str, q: str) -> Option<u64> {
+    let low = std.text.ascii_lower_str(label)
+    if low.starts_with(q) { return .Some(0) }
+    for i in 0..low.len() {
+        if is_word_start(low, i) && low[i..].starts_with(q) { return .Some(1) }
+    }
+    if low.contains(q) { return .Some(2) }
+    if has_in_order(low, q) { .Some(3) } else { .None }
+}
+
+priv fn is_word_start(s: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let prev = s.byte(at - 1)
+    !std.text.is_ascii_alnum(prev)
+}
+
+/// Whether the letters of `q` appear in `s` in order, with anything between them.
+priv fn has_in_order(s: str, q: str) -> bool {
+    let found: u64 = 0
+    for i in 0..s.len() { if found < q.len() && s.byte(i) == q.byte(found) { found += 1 } }
+    found == q.len()
+}
+
+/// Adds typed text to the query, ignoring control characters, and selects the first match.
+pub fn State.insert(mut s: State, text: str) {
+    for c in text.chars() {
+        if c >= 32 && c != 127 { std.text.push_scalar(mut s.query, c) }
+    }
+    s.selected = 0
+}
+
+/// Handles a key: `key` is a `ui.engine.HOST_KEY_*` code. Up and down move and wrap, Enter runs the selected item, Escape dismisses, Backspace deletes one character (whole UTF-8 characters).
+pub fn State.key(mut s: State, key: i32, items: [Item]) -> Outcome {
+    let list = matches(s, items)
+    if key == ui.engine.HOST_KEY_ESCAPE { return .Dismiss }
+    if key == ui.engine.HOST_KEY_UP {
+        if list.len() > 0 {
+            s.selected = if s.selected == 0 || s.selected > list.len() { list.len() - 1 } else { s.selected - 1 }
+        }
+        return .Stay
+    }
+    if key == ui.engine.HOST_KEY_DOWN {
+        if list.len() > 0 {
+            s.selected = if s.selected + 1 >= list.len() { 0 } else { s.selected + 1 }
+        }
+        return .Stay
+    }
+    if key == ui.engine.HOST_KEY_BACKSPACE {
+        delete_last(mut s)
+        s.selected = 0
+        return .Stay
+    }
+    if key == ui.engine.HOST_KEY_ENTER {
+        if s.selected < list.len() {
+            let it = list[s.selected]
+            if it < items.len() { return .Run { command: items[it].command } }
+        }
+        return .Stay
+    }
+    .Stay
+}
+
+priv fn delete_last(mut s: State) {
+    if s.query.len() == 0 { return }
+    let keep = std.text.char_start_before(s.query, s.query.len())
+    s.query = s.query[0..keep].clone()
+}
+
+priv const TOP_PT: f32 = 56.0
+priv const PAD_PT: f32 = 8.0
+priv const QUERY_PT: f32 = 34.0
+priv const ROW_PT: f32 = 28.0
+priv const MAX_ROWS: u64 = 10
+
+/// Where the panel and its rows are. `first` is the first match shown, `rows` how many are.
+@derive(Copy)
+struct Place { x: f32, w: f32, h: f32, first: u64, rows: u64 }
+
+priv fn place(s: State, count: u64, w: f32, h: f32) -> Place {
+    let pw = std.f32.max(0.0, std.f32.min(520.0, w - 32.0))
+    let room = std.f32.max(ROW_PT, h - TOP_PT - PAD_PT * 3.0 - QUERY_PT)
+    let fit = std.num.min(MAX_ROWS, (room / ROW_PT).to_u64())
+    let rows = std.num.min(count, std.num.max(1, fit))
+    let first = if s.selected >= rows { std.num.min(s.selected + 1 - rows, count - rows) } else { 0 }
+    Place { x: (w - pw) / 2.0, w: pw, h: PAD_PT * 2.0 + QUERY_PT + std.num.max(1, rows).to_f32() * ROW_PT, first, rows }
+}
+
+/// What a click at `x`, `y` in a window `w` by `h` points does: a row runs, outside dismisses.
+pub fn click(s: State, items: [Item], w: f32, h: f32, x: f32, y: f32) -> Outcome {
+    let list = matches(s, items)
+    let p = place(s, list.len(), w, h)
+    if x < p.x || x >= p.x + p.w || y < TOP_PT || y >= TOP_PT + p.h { return .Dismiss }
+    let down = y - TOP_PT - PAD_PT - QUERY_PT
+    if down < 0.0 { return .Stay }
+    let row = (down / ROW_PT).to_u64()
+    if row >= p.rows { return .Stay }
+    .Run { command: items[list[p.first + row]].command }
+}
+
+/// Draws the panel over a window `w` by `h` points: the query, then the matching commands with
+/// their shortcuts. The selected one is always visible.
+pub fn draw<Msg>(s: State, items: [Item], keys: bloodterm.keymap.Keymap, platform: ui.terminal.HostPlatform, theme: ui.terminal.Theme, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let base = ui.terminal.srgb_to_ui(theme.bg, 1.0)
+    let ink = ui.terminal.srgb_to_ui(theme.fg, 1.0)
+    let panel = v.style(ui.Style {
+        bg: .Some(ui.Color.mix_srgb(base, ink, 0.07)), border: .Some(ui.Color.mix_srgb(base, ink, 0.25)), border_w: 1.0
+        radius: 10.0, clip_children: true, pad: ui.Insets { left: PAD_PT, top: PAD_PT, right: PAD_PT, bottom: PAD_PT }
+    })
+    let strong = v.style(ui.Style { color: .Some(ink) })
+    let faint = v.style(ui.Style { color: .Some(ui.Color.mix_srgb(base, ink, 0.6)) })
+    let picked = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(base, ink, 0.2)), radius: 6.0 })
+    let list = matches(s, items)
+    let p = place(s, list.len(), w, h)
+    let inset = ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 }
+    v.col("palette", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: p.x, top: TOP_PT, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("panel", ui.Box { style: panel, w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h } }) { mut v =>
+            v.row("query", ui.Box { w: .Fill, h: .Fixed { pt: QUERY_PT }, align: .Center, pad: inset }) { mut v =>
+                if s.query.len() == 0 { v.text("hint", "Type a command", faint) } else { v.text("text", "${s.query}▏", strong) }
+            }
+            if list.len() == 0 {
+                v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: ROW_PT }, align: .Center, pad: inset }) { mut v => v.text("text", "No matching command", faint) }
+            }
+            for rank in p.first..p.first + p.rows {
+                let it = items[list[rank]]
+                let shortcut = if keys.chord_for(it.command) is .Some(c) { c.show(platform) } else { "" }
+                let ground = if rank == s.selected { picked } else { ui.StyleId.none() }
+                v.row_ix(rank, ui.Box { style: ground, w: .Fill, h: .Fixed { pt: ROW_PT }, align: .Center, justify: .SpaceBetween, pad: inset }) { mut v =>
+                    v.text("label", it.label, strong)
+                    v.text("key", shortcut, faint)
+                }
+            }
+        }
+    }
 }
