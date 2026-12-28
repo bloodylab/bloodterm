@@ -25,4 +25,167 @@ pub struct Config {
 
 pub struct Loaded { pub config: Config, pub problems: Vec<str> }
 
-pub fn parse(_text: str) -> Loaded { Loaded { config: Config {}, problems: [] } }
+/// Parses settings text. Invalid TOML gives defaults and one problem with the line number; each
+/// bad key keeps its default and adds a problem; unknown keys only add a problem.
+pub fn parse(text: str) -> Loaded {
+    let root = try { toml.parse(text)? } catch {
+        e => return Loaded { config: Config {}, problems: ["line ${e.line}: ${e.msg}"] },
+    }
+    let c = Config {}
+    let problems: Vec<str> = []
+    let toml.Value.Table(entries) = root else {
+        return Loaded { config: c, problems: ["settings must be a TOML table"] }
+    }
+    for e in entries {
+        match e.key {
+            "font_family" => {
+                if e.value is .Str(v) {
+                    c.font_family = v.clone()
+                } else {
+                    problems.push("font_family must be a string")
+                }
+            }
+            "font_size" => {
+                if e.value is .Int(v) {
+                    if v >= 6i64 && v <= 48i64 {
+                        c.font_size = v.to_f32()
+                    } else {
+                        problems.push("font_size must be a number from 6 to 48")
+                    }
+                } else if e.value is .Float(v) {
+                    if v >= 6.0f64 && v <= 48.0f64 {
+                        c.font_size = v.to_f32()
+                    } else {
+                        problems.push("font_size must be a number from 6 to 48")
+                    }
+                } else {
+                    problems.push("font_size must be a number from 6 to 48")
+                }
+            }
+            "theme" => {
+                if e.value is .Str(v) {
+                    c.theme = v.clone()
+                } else {
+                    problems.push("theme must be a string")
+                }
+            }
+            "shell" => {
+                if e.value is .Str(v) {
+                    c.shell = v.clone()
+                } else {
+                    problems.push("shell must be a string")
+                }
+            }
+            "scrollback" => {
+                if e.value is .Int(v) {
+                    if v >= 0i64 && v <= 1_000_000i64 {
+                        c.scrollback = v.to_u64()
+                    } else {
+                        problems.push("scrollback must be an integer from 0 to 1000000")
+                    }
+                } else {
+                    problems.push("scrollback must be an integer from 0 to 1000000")
+                }
+            }
+            "cursor_blink" => {
+                if e.value is .Bool(v) {
+                    c.cursor_blink = v
+                } else {
+                    problems.push("cursor_blink must be true or false")
+                }
+            }
+            "copy_on_select" => {
+                if e.value is .Bool(v) {
+                    c.copy_on_select = v
+                } else {
+                    problems.push("copy_on_select must be true or false")
+                }
+            }
+            "option_as_alt" => {
+                if e.value is .Bool(v) {
+                    c.option_as_alt = v
+                } else {
+                    problems.push("option_as_alt must be true or false")
+                }
+            }
+            "clipboard_write" => {
+                if e.value is .Bool(v) {
+                    c.clipboard_write = v
+                } else {
+                    problems.push("clipboard_write must be true or false")
+                }
+            }
+            "shell_integration" => {
+                if e.value is .Bool(v) {
+                    c.shell_integration = v
+                } else {
+                    problems.push("shell_integration must be true or false")
+                }
+            }
+            "keys" => {
+                if e.value is .Table(kentries) {
+                    for ke in kentries {
+                        if ke.value is .Str(v) {
+                            c.keys.push((ke.key.clone(), v.clone()))
+                        } else {
+                            problems.push("keys.${ke.key} must be a string")
+                        }
+                    }
+                } else {
+                    problems.push("keys must be a table of string commands")
+                }
+            }
+            _ => problems.push("unknown key: ${e.key}"),
+        }
+    }
+    Loaded { config: c, problems }
+}
+
+/// A commented settings file with every key at its default. Parsing it gives the defaults and no problems.
+pub fn template() -> str {
+    let s = ""
+    s.push("# Bloodterm settings. Every setting is optional; the values below are the defaults.\n")
+    s.push("font_family = \"\"          # Empty means the system's monospace font.\n")
+    s.push("font_size = 13             # 6 to 48.\n")
+    s.push("theme = \"blood-dark\"       # A name from --list-themes.\n")
+    s.push("shell = \"\"                # Empty means $$SHELL.\n")
+    s.push("scrollback = 10000         # 0 to 1000000.\n")
+    s.push("cursor_blink = true\n")
+    s.push("copy_on_select = false\n")
+    s.push("option_as_alt = false\n")
+    s.push("clipboard_write = true\n")
+    s.push("shell_integration = true\n")
+    s.push("\n")
+    s.push("# [keys]\n")
+    s.push("# \"cmd+t\" = \"new_tab\"\n")
+    s
+}
+
+/// `$XDG_CONFIG_HOME/bloodterm/config.toml`, else `$HOME/.config/bloodterm/config.toml`, on both macOS and Linux. None if neither variable is set or both are empty.
+pub fn default_path() -> Option<str> needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if !xdg.is_empty() {
+        return .Some(std.path.join(xdg, "bloodterm/config.toml"))
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() {
+        return .Some(std.path.join(home, ".config/bloodterm/config.toml"))
+    }
+    .None
+}
+
+/// Reads and parses `path`. A missing file gives the defaults and no problems; one that can't be read gives the defaults and a problem.
+pub fn load(path: str) -> Loaded needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == std.sys.IoKind.NotFound {
+                return Loaded { config: Config {}, problems: [] }
+            }
+            return Loaded { config: Config {}, problems: ["cannot read $path: ${std.sys.IoKind.message(kind)}"] }
+        },
+        std.Malformed { .. } => {
+            return Loaded { config: Config {}, problems: ["cannot read $path: not valid UTF-8"] }
+        },
+    }
+    parse(text)
+}

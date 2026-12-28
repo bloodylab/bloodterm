@@ -1,0 +1,64 @@
+namespace bloodterm.args
+
+test "no arguments runs with defaults" {
+    assert parse([]) == .Run { command: "", dir: "", config: .None, screenshot: .None, theme: .None }
+}
+
+test "value flags in separate form" {
+    let p = parse(["-e", "ls -l", "-d", "/tmp", "--config", "a.toml", "--theme", "blood-light", "--screenshot", "out.png"])
+    assert p == .Run { command: "ls -l", dir: "/tmp", config: .Some("a.toml"), screenshot: .Some("out.png"), theme: .Some("blood-light") }
+    let long = parse(["--command", "htop", "--dir", "/var"])
+    assert long == .Run { command: "htop", dir: "/var", config: .None, screenshot: .None, theme: .None }
+}
+
+test "value flags in equals form" {
+    let p = parse(["--command=ls -l", "--dir=/tmp", "--config=a.toml", "--theme=blood-light", "--screenshot=out.png"])
+    assert p == .Run { command: "ls -l", dir: "/tmp", config: .Some("a.toml"), screenshot: .Some("out.png"), theme: .Some("blood-light") }
+}
+
+test "help and version" {
+    assert parse(["-h"]) == .Help
+    assert parse(["--help"]) == .Help
+    assert parse(["-V"]) == .Version
+    assert parse(["--version"]) == .Version
+    assert parse(["-e", "ls", "--help"]) == .Help
+    assert parse(["--theme", "x", "-V"]) == .Version
+    assert parse(["--help", "--nonsense"]) == .Help
+    assert parse(["--version", "stray"]) == .Version
+    assert help().contains("--screenshot")
+    assert help().contains("--help")
+}
+
+test "print config and list themes" {
+    assert parse(["--print-config"]) == .PrintConfig
+    assert parse(["--list-themes"]) == .ListThemes
+    assert parse(["--print-config", "--list-themes"]) == .PrintConfig
+    assert parse(["--print-config", "--help"]) == .Help
+}
+
+test "bad arguments name the culprit" {
+    let missing_e = parse(["-e"])
+    assert missing_e is .Bad { why } && why.contains("-e")
+    let missing_cmd = parse(["--command"])
+    assert missing_cmd is .Bad { why } && why.contains("--command")
+    let missing_d = parse(["-d"])
+    assert missing_d is .Bad { why } && why.contains("-d")
+    let missing_dir = parse(["--dir"])
+    assert missing_dir is .Bad { why } && why.contains("--dir")
+    let missing_config = parse(["--config"])
+    assert missing_config is .Bad { why } && why.contains("--config")
+    let missing_theme = parse(["--theme"])
+    assert missing_theme is .Bad { why } && why.contains("--theme")
+    let missing_shot = parse(["--screenshot"])
+    assert missing_shot is .Bad { why } && why.contains("--screenshot")
+    let empty_e = parse(["-e", ""])
+    assert empty_e is .Bad { why } && why.contains("-e")
+    let empty_cmd = parse(["--command="])
+    assert empty_cmd is .Bad { why } && why.contains("--command")
+    let unknown = parse(["--bogus"])
+    assert unknown is .Bad { why } && why.contains("--bogus")
+    let unknown_short = parse(["-z"])
+    assert unknown_short is .Bad { why } && why.contains("-z")
+    let stray = parse(["hello"])
+    assert stray is .Bad { why } && why.contains("hello")
+}

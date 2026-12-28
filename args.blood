@@ -1,0 +1,102 @@
+/// Command-line flags, parsed into what the app should do.
+namespace bloodterm.args
+
+@derive(Eq, Show)
+pub enum Parsed {
+    Run { command: str, dir: str, config: Option<str>, screenshot: Option<str>, theme: Option<str> }
+    Help
+    Version
+    PrintConfig
+    ListThemes
+    Bad { why: str }
+}
+
+/// The value after `prefix` when `w` is `prefix=value`.
+priv fn eq_value(w: str, prefix: str) -> Option<str> {
+    if !w.starts_with(prefix) { return .None }
+    .Some(w[prefix.len..w.len()].clone())
+}
+
+/// Parses arguments after the program name. Help and version stop parsing where they appear.
+pub fn parse(words: [str]) -> Parsed {
+    let command = ""
+    let dir = ""
+    let config: Option<str> = .None
+    let screenshot: Option<str> = .None
+    let theme: Option<str> = .None
+    let print_config = false
+    let list_themes = false
+    let i: u64 = 0
+    while i < words.len() {
+        let w = words[i]
+        if w == "-h" || w == "--help" { return .Help }
+        if w == "-V" || w == "--version" { return .Version }
+        if w == "--print-config" {
+            print_config = true
+        } else if w == "--list-themes" {
+            list_themes = true
+        } else if w == "-e" || w == "--command" {
+            i += 1
+            if i >= words.len() { return .Bad { why: "$w needs a command" } }
+            let v = words[i]
+            if v.is_empty() { return .Bad { why: "$w needs a non-empty command" } }
+            command = v.clone()
+        } else if w == "-d" || w == "--dir" {
+            i += 1
+            if i >= words.len() { return .Bad { why: "$w needs a directory" } }
+            dir = words[i].clone()
+        } else if w == "--config" {
+            i += 1
+            if i >= words.len() { return .Bad { why: "$w needs a file" } }
+            config = .Some(words[i].clone())
+        } else if w == "--theme" {
+            i += 1
+            if i >= words.len() { return .Bad { why: "$w needs a name" } }
+            theme = .Some(words[i].clone())
+        } else if w == "--screenshot" {
+            i += 1
+            if i >= words.len() { return .Bad { why: "$w needs a file" } }
+            screenshot = .Some(words[i].clone())
+        } else if w.starts_with("--command=") {
+            let v = eq_value(w, "--command=") ?? ""
+            if v.is_empty() { return .Bad { why: "--command needs a non-empty command" } }
+            command = v
+        } else if w.starts_with("--dir=") {
+            dir = eq_value(w, "--dir=") ?? ""
+        } else if w.starts_with("--config=") {
+            config = .Some(eq_value(w, "--config=") ?? "")
+        } else if w.starts_with("--theme=") {
+            theme = .Some(eq_value(w, "--theme=") ?? "")
+        } else if w.starts_with("--screenshot=") {
+            screenshot = .Some(eq_value(w, "--screenshot=") ?? "")
+        } else if w.starts_with("-") && w.len() > 1 {
+            return .Bad { why: "unknown option: $w" }
+        } else {
+            return .Bad { why: "unexpected argument: $w" }
+        }
+        i += 1
+    }
+    if print_config { return .PrintConfig }
+    if list_themes { return .ListThemes }
+    .Run { command, dir, config, screenshot, theme }
+}
+
+/// Usage text for `--help`.
+pub fn help() -> str {
+    let s = ""
+    s.push("bloodterm - a terminal for macOS and Linux\n")
+    s.push("\n")
+    s.push("Usage: bloodterm [options]\n")
+    s.push("\n")
+    s.push("Options:\n")
+    s.push("  -e, --command COMMAND   Run COMMAND in the first tab\n")
+    s.push("  -d, --dir DIR           Start in DIR\n")
+    s.push("      --config FILE       Read settings from FILE\n")
+    s.push("      --theme NAME        Use theme NAME\n")
+    s.push("      --screenshot FILE   Save a window image to FILE\n")
+    s.push("      --print-config      Print the default settings and exit\n")
+    s.push("      --list-themes       List theme names and exit\n")
+    s.push("  -V, --version           Print the version and exit\n")
+    s.push("  -h, --help              Show this help and exit\n")
+    s
+}

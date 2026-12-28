@@ -105,7 +105,7 @@ shell_integration = true
 | `--config FILE` | Read settings from a file |
 | `--theme NAME` | Use a theme |
 | `--screenshot FILE` | Draw one frame to a PNG and exit |
-| `--print-config` | Print the effective settings and exit |
+| `--print-config` | Print a settings file with every default and exit |
 | `--list-themes` | List the built-in themes |
 | `-V` | Print the version |
 | `-h` | Show help |

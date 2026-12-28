@@ -1,0 +1,167 @@
+namespace bloodterm.config
+
+test "empty text gives defaults" {
+    let l = parse("")
+    assert l.problems.is_empty()
+    assert l.config.font_family == ""
+    assert l.config.font_size == 13.0
+    assert l.config.theme == "blood-dark"
+    assert l.config.shell == ""
+    assert l.config.scrollback == 10_000
+    assert l.config.cursor_blink == true
+    assert l.config.copy_on_select == false
+    assert l.config.option_as_alt == false
+    assert l.config.clipboard_write == true
+    assert l.config.shell_integration == true
+    assert l.config.keys.is_empty()
+}
+
+test "every key is read" {
+    let text = "font_family = \"JetBrains Mono\"\nfont_size = 14\ntheme = \"blood-light\"\nshell = \"/bin/zsh\"\nscrollback = 500\ncursor_blink = false\ncopy_on_select = true\noption_as_alt = true\nclipboard_write = false\nshell_integration = false\n[keys]\n\"cmd+t\" = \"new_tab\"\n\"cmd+w\" = \"close\"\n"
+    let l = parse(text)
+    assert l.problems.is_empty()
+    assert l.config.font_family == "JetBrains Mono"
+    assert l.config.font_size == 14.0
+    assert l.config.theme == "blood-light"
+    assert l.config.shell == "/bin/zsh"
+    assert l.config.scrollback == 500
+    assert l.config.cursor_blink == false
+    assert l.config.copy_on_select == true
+    assert l.config.option_as_alt == true
+    assert l.config.clipboard_write == false
+    assert l.config.shell_integration == false
+    assert l.config.keys.len() == 2
+    assert l.config.keys[0] == ("cmd+t", "new_tab")
+    assert l.config.keys[1] == ("cmd+w", "close")
+}
+
+test "decimal font size and bounds" {
+    let l = parse("font_size = 12.5\nscrollback = 0\n")
+    assert l.problems.is_empty()
+    assert l.config.font_size == 12.5
+    assert l.config.scrollback == 0
+    let hi = parse("font_size = 48\nscrollback = 1000000\n")
+    assert hi.problems.is_empty()
+    assert hi.config.font_size == 48.0
+    assert hi.config.scrollback == 1_000_000
+    let lo = parse("font_size = 6\n")
+    assert lo.problems.is_empty()
+    assert lo.config.font_size == 6.0
+}
+
+test "invalid toml gives defaults and line number" {
+    let l = parse("font_size = 14\nthis is not toml\n")
+    assert l.problems.len() == 1
+    assert l.problems[0].contains("line 2")
+    assert l.config.font_size == 13.0
+}
+
+test "wrong types keep defaults and name keys" {
+    let l = parse("font_family = 3\nfont_size = \"big\"\ntheme = true\nshell = 7\nscrollback = 1.5\ncursor_blink = \"yes\"\ncopy_on_select = 1\noption_as_alt = \"no\"\nclipboard_write = 0\nshell_integration = 2\n")
+    assert l.problems.len() == 10
+    assert l.config.font_family == ""
+    assert l.config.font_size == 13.0
+    assert l.config.theme == "blood-dark"
+    assert l.config.shell == ""
+    assert l.config.scrollback == 10_000
+    assert l.config.cursor_blink == true
+    assert l.config.copy_on_select == false
+    assert l.config.option_as_alt == false
+    assert l.config.clipboard_write == true
+    assert l.config.shell_integration == true
+    assert l.problems[0].contains("font_family")
+    assert l.problems[1].contains("font_size")
+    assert l.problems[2].contains("theme")
+    assert l.problems[3].contains("shell")
+    assert l.problems[4].contains("scrollback")
+    assert l.problems[5].contains("cursor_blink")
+    assert l.problems[6].contains("copy_on_select")
+    assert l.problems[7].contains("option_as_alt")
+    assert l.problems[8].contains("clipboard_write")
+    assert l.problems[9].contains("shell_integration")
+}
+
+test "out of range numbers keep defaults and state range" {
+    let l = parse("font_size = 5\nscrollback = 1000001\n")
+    assert l.problems.len() == 2
+    assert l.problems[0].contains("font_size")
+    assert l.problems[0].contains("6")
+    assert l.problems[0].contains("48")
+    assert l.problems[1].contains("scrollback")
+    assert l.problems[1].contains("1000000")
+    assert l.config.font_size == 13.0
+    assert l.config.scrollback == 10_000
+    let high = parse("font_size = 48.5\nscrollback = -1\n")
+    assert high.problems.len() == 2
+    assert high.config.font_size == 13.0
+    assert high.config.scrollback == 10_000
+}
+
+test "unknown keys and bad keys values" {
+    let l = parse("color = \"red\"\n[keys]\n\"cmd+t\" = \"new_tab\"\n\"cmd+x\" = 4\n")
+    assert l.problems.len() == 2
+    assert l.problems[0].contains("color")
+    assert l.problems[1].contains("cmd+x")
+    assert l.config.keys.len() == 1
+    assert l.config.keys[0] == ("cmd+t", "new_tab")
+    let not_table = parse("keys = 3\n")
+    assert not_table.problems.len() == 1
+    assert not_table.problems[0].contains("keys")
+    assert not_table.config.keys.is_empty()
+}
+
+test "template parses to defaults with no problems" {
+    let t = template()
+    assert t.contains("font_family")
+    assert t.contains("[keys]")
+    let l = parse(t)
+    assert l.problems.is_empty()
+    assert l.config.font_family == ""
+    assert l.config.font_size == 13.0
+    assert l.config.theme == "blood-dark"
+    assert l.config.shell == ""
+    assert l.config.scrollback == 10_000
+    assert l.config.cursor_blink == true
+    assert l.config.copy_on_select == false
+    assert l.config.option_as_alt == false
+    assert l.config.clipboard_write == true
+    assert l.config.shell_integration == true
+    assert l.config.keys.is_empty()
+}
+
+test "default_path prefers xdg, falls back to home" {
+    provide { std.sys.Env.Test } {
+        assert default_path() is .None
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        std.sys.Env.Test.set("HOME", "/home/me")
+        assert default_path() == .Some("/cfg/bloodterm/config.toml")
+        std.sys.Env.Test.unset("XDG_CONFIG_HOME")
+        assert default_path() == .Some("/home/me/.config/bloodterm/config.toml")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "")
+        assert default_path() == .Some("/home/me/.config/bloodterm/config.toml")
+        std.sys.Env.Test.unset("HOME")
+        assert default_path() is .None
+    }
+}
+
+test "load missing, readable and unreadable files" {
+    provide { std.sys.MemFs } {
+        let missing = load("/nope/config.toml")
+        assert missing.problems.is_empty()
+        assert missing.config.font_size == 13.0
+        std.sys.Fs.write("/config.toml", std.bytes.of_str("theme = \"blood-light\"\nfont_size = 20\n"))?
+        let ok = load("/config.toml")
+        assert ok.problems.is_empty()
+        assert ok.config.theme == "blood-light"
+        assert ok.config.font_size == 20.0
+        std.sys.Fs.write("/bad.toml", std.bytes.of_str("theme = 4\n"))?
+        let bad = load("/bad.toml")
+        assert bad.problems.len() == 1
+        assert bad.problems[0].contains("theme")
+        assert bad.config.theme == "blood-dark"
+        let unreadable = load("/")
+        assert unreadable.problems.len() == 1
+        assert unreadable.problems[0].contains("/")
+        assert unreadable.config.theme == "blood-dark"
+    }
+}
