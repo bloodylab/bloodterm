@@ -52,3 +52,13 @@ test "the palette opens over the panes" {
         provide { ui.desktop.Host.Live } { assert picture("palette", Options { steps: [.SplitRight, .Palette] }) == 0 }
     }
 }
+
+priv fn named(title: str, folder: str) -> str {
+    title_of(Term { id: 1, pane: ui.terminal.PaneState.with_scrollback(2, 2, .Dark, 0, .Other), title: title.clone(), folder: folder.clone() })
+}
+
+test "a tab is named after its program or folder" {
+    assert named("vim", "/usr") == "vim"
+    assert named("", "/usr/local/") == "local"
+    assert named("", "/") == "/"
+}

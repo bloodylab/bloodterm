@@ -4,7 +4,9 @@ namespace bloodterm.host
 
 priv const EVENTS: u64 = 64
 priv const TEXT_CAP: u64 = 4096
-priv const READS_PER_TURN: u64 = 16
+/// The most output taken from one shell before drawing.
+priv const BATCH_BYTES: u64 = 262_144
+priv const FLOOD_BYTES: u64 = 1024
 priv const FRAME_NS: u64 = 8_000_000
 /// How long to wait for events when no shell can wake the window.
 priv const POLL_MS: u64 = 4
@@ -127,10 +129,18 @@ priv fn rect_of(s: Screen, id: u64) -> Option<bloodterm.layout.Rect> {
     .None
 }
 
+/// What the program asked for, else the folder's name.
+priv fn title_of(t: Term) -> str {
+    if t.title.len() > 0 { return t.title.clone() }
+    let parts = t.folder.split("/")
+    for i in 0..parts.len() { let part = parts[parts.len() - 1 - i]; if part.len() > 0 { return part.clone() } }
+    t.folder.clone()
+}
+
 priv fn bar(s: Screen) -> bloodterm.chrome.Bar {
     let titles: Vec<str> = []
     for t in s.tabs {
-        let title = if term_at(s, t.focused) is .Some(i) { s.terms[i].title.clone() } else { "" }
+        let title = if term_at(s, t.focused) is .Some(i) { title_of(s.terms[i]) } else { "" }
         let rang = false
         for id in t.terms() { if term_at(s, id) is .Some(i) && s.terms[i].rang { rang = true } }
         titles.push(if rang { "● $title" } else { title })
@@ -201,7 +211,7 @@ priv fn open_term(mut a: App, sh: ui.Window, command: str, dir: str, now: u64) -
             style_pane(a, mut pane, sh.has_cap(ui.CAP_ICONS))
             let id = a.next_id
             a.next_id += 1
-            a.s.terms.push(Term { id, pane: move pane, title: "Terminal", folder: cwd.clone() })
+            a.s.terms.push(Term { id, pane: move pane, title: "", folder: cwd.clone() })
             a.shells.push(Shell { io: move shell, wake: move wake })
             .Ok(id)
         }
@@ -227,16 +237,19 @@ priv fn pump(mut a: App, i: u64, mut rx: std.bytes.Bytes, now: u64, mut out: Vec
 {
     if a.shells[i].ended { return false }
     if a.shells[i].io.has_pending_tx() { let _ = try a.shells[i].io.flush_tx() }
-    let any = false
-    for _ in 0..READS_PER_TURN {
-        rx.clear()
+    rx.clear()
+    // The system hands over about 1 KB at a time. While a program floods, wait a moment for more
+    // instead of drawing after each piece. A few typed characters never wait.
+    while rx.len() < BATCH_BYTES {
         let got: ui.terminal.PollRead = try { a.shells[i].io.poll_read(mut rx)? } catch { std.sys.IoError { .. } => .Eof }
         match got {
-            .Ready(_) => { a.s.terms[i].pane.feed_local_deferred(rx.view_of(), now, a.limits, mut out); any = true }
-            .Pending => break
-            .Eof => { a.shells[i].ended = true; any = true; break }
+            .Ready(_) => {}
+            .Pending => if rx.len() < FLOOD_BYTES || !a.shells[i].io.wait_readable(1) { break }
+            .Eof => { a.shells[i].ended = true; break }
         }
     }
+    if rx.len() > 0 { a.s.terms[i].pane.feed_local_deferred(rx.view_of(), now, a.limits, mut out) }
+    let any = rx.len() > 0 || a.shells[i].ended
     if a.shells[i].wake is .Some(w) { let _ = w.rearm() }
     any
 }
@@ -261,7 +274,7 @@ priv fn perform(mut a: App, i: u64, sh: ui.Window, mut actions: Vec<ui.terminal.
             .OpenLink(.Url(url)) => if asked && ui.terminal.is_safe_uri_scheme(url) { let _ = try ui.desktop.open_url(url) }
             .OpenLink(.File { path, .. }) => if asked { let _ = try ui.desktop.reveal_file(path) }
             .TitleChanged(t) => { a.s.terms[i].title = move t; a.dirty = true }
-            .CwdChanged(report) => if bloodterm.shell.folder_from_report(report, a.machine) is .Some(dir) { a.s.terms[i].folder = dir }
+            .CwdChanged(report) => if bloodterm.shell.folder_from_report(report, a.machine) is .Some(dir) { a.s.terms[i].folder = dir; a.dirty = true }
             .Bell => if !(a.s.active < a.s.tabs.len() && a.s.tabs[a.s.active].terms().contains(a.s.terms[i].id)) { a.s.terms[i].rang = true; a.dirty = true }
             .OscExt(.Notification { title, body }) => {
                 let text = if title.len() > 0 && body.len() > 0 { "$title: $body" } else { "$title$body" }
@@ -755,11 +768,12 @@ priv fn settle(mut a: App, mut sh: ui.Window, mut rx: std.bytes.Bytes)
     let last = started
     loop {
         let now = std.sys.Clock.now()
-        if turn(mut a, mut sh, mut rx, now) { last = now }
+        let spoke = turn(mut a, mut sh, mut rx, now)
+        if spoke { last = now }
         let running = false
         for sh in a.shells { if !sh.ended { running = true } }
         if !running || now - last > 600_000_000 || now - started > 10_000_000_000 { return }
-        std.sys.Clock.sleep(std.time.millis(2))
+        if !spoke { std.sys.Clock.sleep(std.time.millis(2)) }
     }
 }
 
