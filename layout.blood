@@ -117,3 +117,182 @@ pub fn divide(area: Rect, axis: Axis, ratio: f32) -> (Rect, Rect, Rect) {
         }
     }
 }
+
+/// What `Tab.remove` did.
+@derive(Copy, Eq, Show)
+pub enum Removed { Missing, Kept, Empty }
+
+/// Takes a terminal out; its sibling fills the space. If it had focus, focus moves to the nearest
+/// terminal of the sibling (its first leaf). Clears zoom if the zoomed terminal went away.
+/// `.Empty` means it was the last one: the caller must drop the tab.
+pub fn Tab.remove(mut t: Tab, term: u64) -> Removed {
+    if !has_term(t.nodes, t.root, term) { return .Missing }
+    if t.nodes.len() == 1 { return .Empty }
+    let .Some((parent, first_side)) = parent_of(t.nodes, t.root, term) else { return .Missing }
+    let sibling = match t.nodes[parent] {
+        .Split { first, second, .. } => if first_side { second } else { first }
+        .Leaf { term: x } => x
+    }
+    let next_focus = first_leaf(t.nodes, sibling)
+    let sibling_node = t.nodes[sibling]
+    t.nodes[parent] = sibling_node
+    let rebuilt: Vec<Node> = []
+    let root = copy_tree(t.nodes, t.root, mut rebuilt)
+    t.nodes = move rebuilt
+    t.root = root
+    if t.focused == term { t.focused = next_focus }
+    if t.zoomed is .Some(z) && z == term { t.zoomed = .None }
+    .Kept
+}
+
+priv fn has_term(nodes: [Node], at: u64, term: u64) -> bool {
+    match nodes[at] {
+        .Leaf { term: x } => x == term
+        .Split { first, second, .. } => has_term(nodes, first, term) || has_term(nodes, second, term)
+    }
+}
+
+/// Finds the parent of `term` and whether `term` is its first child.
+priv fn parent_of(nodes: [Node], at: u64, term: u64) -> Option<(u64, bool)> {
+    match nodes[at] {
+        .Leaf { .. } => .None
+        .Split { first, second, .. } => {
+            match nodes[first] {
+                .Leaf { term: x } => if x == term { return .Some((at, true)) }
+                .Split { .. } => {}
+            }
+            match nodes[second] {
+                .Leaf { term: x } => if x == term { return .Some((at, false)) }
+                .Split { .. } => {}
+            }
+            if parent_of(nodes, first, term) is .Some(p) { return .Some(p) }
+            parent_of(nodes, second, term)
+        }
+    }
+}
+
+priv fn first_leaf(nodes: [Node], at: u64) -> u64 {
+    match nodes[at] {
+        .Leaf { term } => term
+        .Split { first, .. } => first_leaf(nodes, first)
+    }
+}
+
+/// Copies the reachable nodes into a fresh vec, returning the new root index.
+priv fn copy_tree(old: [Node], at: u64, mut out: Vec<Node>) -> u64 {
+    match old[at] {
+        .Leaf { term } => {
+            let i = out.len()
+            out.push(Node.Leaf { term })
+            i
+        }
+        .Split { axis, ratio, first, second } => {
+            let i = out.len()
+            out.push(Node.Leaf { term: 0 })
+            let f = copy_tree(old, first, mut out)
+            let s = copy_tree(old, second, mut out)
+            out[i] = Node.Split { axis, ratio, first: f, second: s }
+            i
+        }
+    }
+}
+
+/// Every line between visible panes. None while zoomed.
+pub fn Tab.dividers(t: Tab, area: Rect) -> Vec<Divider> {
+    let out: Vec<Divider> = []
+    if t.zoomed is .Some(_) { return out }
+    collect_dividers(t.nodes, t.root, area, mut out)
+    out
+}
+
+priv fn collect_dividers(nodes: [Node], at: u64, area: Rect, mut out: Vec<Divider>) {
+    match nodes[at] {
+        .Leaf { .. } => {}
+        .Split { axis, ratio, first, second } => {
+            let (a, line, b) = divide(area, axis, ratio)
+            out.push(Divider { split: at, axis, rect: line, area })
+            collect_dividers(nodes, first, a, mut out)
+            collect_dividers(nodes, second, b, mut out)
+        }
+    }
+}
+
+/// The divider within `slop` points of x, y, if any.
+pub fn Tab.divider_at(t: Tab, area: Rect, x: f32, y: f32, slop: f32) -> Option<Divider> {
+    for d in t.dividers(area) {
+        let r = d.rect
+        if x >= r.x - slop && x <= r.x + r.w + slop && y >= r.y - slop && y <= r.y + r.h + slop {
+            return .Some(d)
+        }
+    }
+    .None
+}
+
+/// Moves the line of split `d.split` to the pointer, keeping both sides at least MIN_RATIO.
+/// Does nothing if `d.split` isn't a split any more or the area is too small.
+pub fn Tab.drag(mut t: Tab, d: Divider, x: f32, y: f32) {
+    if d.split >= t.nodes.len() { return }
+    match t.nodes[d.split] {
+        .Split { axis, first, second, .. } => {
+            let room = match axis {
+                .Row => d.area.w - DIVIDER_PT
+                .Column => d.area.h - DIVIDER_PT
+            }
+            if room <= 0.0 { return }
+            let pos = match axis {
+                .Row => x - d.area.x
+                .Column => y - d.area.y
+            }
+            let ratio = std.f32.clamp(pos / room, MIN_RATIO, 1.0 - MIN_RATIO)
+            t.nodes[d.split] = Node.Split { axis, ratio, first, second }
+        }
+        .Leaf { .. } => {}
+    }
+}
+
+/// The terminal you reach by going `dir` from the focused one: of the panes on that side that
+/// overlap it across the other axis, the closest; ties go to the most overlap. None at the edge
+/// or while zoomed.
+pub fn Tab.neighbor(t: Tab, area: Rect, dir: Dir) -> Option<u64> {
+    if t.zoomed is .Some(_) { return .None }
+    let placed = t.place(area)
+    let from: Option<Rect> = .None
+    for p in placed {
+        if p.term == t.focused { from = .Some(p.rect) }
+    }
+    let .Some(f) = from else { return .None }
+    let best: Option<u64> = .None
+    let best_dist: f32 = 0.0
+    let best_overlap: f32 = 0.0
+    for p in placed {
+        if p.term == t.focused { continue }
+        let r = p.rect
+        let (on_side, dist, overlap) = match dir {
+            .Left => (r.x + r.w <= f.x, f.x - (r.x + r.w), overlap_y(f, r))
+            .Right => (r.x >= f.x + f.w, r.x - (f.x + f.w), overlap_y(f, r))
+            .Up => (r.y + r.h <= f.y, f.y - (r.y + r.h), overlap_x(f, r))
+            .Down => (r.y >= f.y + f.h, r.y - (f.y + f.h), overlap_x(f, r))
+        }
+        if !on_side || overlap <= 0.0 { continue }
+        if best is .None || dist < best_dist || (dist == best_dist && overlap > best_overlap) {
+            best = .Some(p.term)
+            best_dist = dist
+            best_overlap = overlap
+        }
+    }
+    best
+}
+
+priv fn overlap_x(a: Rect, b: Rect) -> f32 {
+    std.f32.min(a.x + a.w, b.x + b.w) - std.f32.max(a.x, b.x)
+}
+
+priv fn overlap_y(a: Rect, b: Rect) -> f32 {
+    std.f32.min(a.y + a.h, b.y + b.h) - std.f32.max(a.y, b.y)
+}
+
+/// Zooms the focused terminal, or undoes that. Does nothing with only one terminal.
+pub fn Tab.toggle_zoom(mut t: Tab) {
+    if t.nodes.len() == 1 { return }
+    if t.zoomed is .Some(_) { t.zoomed = .None } else { t.zoomed = .Some(t.focused) }
+}

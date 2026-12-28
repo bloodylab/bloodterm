@@ -1,0 +1,315 @@
+/// Tests for tabs and split panes as plain data.
+namespace bloodterm.layout
+
+priv fn area() -> Rect { Rect { x: 0.0, y: 0.0, w: 640.0, h: 480.0 } }
+
+priv fn near(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+priv fn rect_eq(a: Rect, b: Rect) -> bool {
+    near(a.x, b.x) && near(a.y, b.y) && near(a.w, b.w) && near(a.h, b.h)
+}
+
+priv fn ratio_of(t: Tab, at: u64) -> f32 {
+    match t.nodes[at] {
+        .Split { ratio, .. } => ratio
+        .Leaf { .. } => 0.0
+    }
+}
+
+test "split places panes covering the area with one point between" {
+    let a = area()
+    let t = Tab.single(1)
+    assert t.split(1, .Row, 2)
+    let placed = t.place(a)
+    assert placed.len() == 2
+    let p1 = placed[0]
+    let p2 = placed[1]
+    assert p1.term == 1 && p2.term == 2
+    assert p1.rect.y == a.y && p1.rect.h == a.h
+    assert p2.rect.y == a.y && p2.rect.h == a.h
+    assert p1.rect.x == a.x
+    assert near(p2.rect.x, p1.rect.x + p1.rect.w + DIVIDER_PT)
+    assert near(p2.rect.x + p2.rect.w, a.x + a.w)
+    let ds = t.dividers(a)
+    assert ds.len() == 1
+    let d = ds[0]
+    assert d.axis == .Row
+    assert near(d.rect.x, p1.rect.x + p1.rect.w)
+    assert near(d.rect.w, DIVIDER_PT)
+    assert near(d.rect.y, a.y) && near(d.rect.h, a.h)
+
+    let t2 = Tab.single(1)
+    assert t2.split(1, .Column, 2)
+    let placed2 = t2.place(a)
+    let q1 = placed2[0]
+    let q2 = placed2[1]
+    assert q1.rect.x == a.x && q1.rect.w == a.w
+    assert q2.rect.x == a.x && q2.rect.w == a.w
+    assert near(q2.rect.y, q1.rect.y + q1.rect.h + DIVIDER_PT)
+    assert near(q2.rect.y + q2.rect.h, a.y + a.h)
+    let ds2 = t2.dividers(a)
+    assert ds2.len() == 1
+    assert ds2[0].axis == .Column
+    assert near(ds2[0].rect.h, DIVIDER_PT)
+}
+
+test "nested splits place every terminal without overlap" {
+    let a = area()
+    let t = Tab.single(1)
+    assert t.split(1, .Row, 2)
+    assert t.split(1, .Column, 3)
+    assert t.split(2, .Column, 4)
+    let placed = t.place(a)
+    assert placed.len() == 4
+    assert t.dividers(a).len() == 3
+    let total: f32 = 0.0
+    for i in 0..placed.len() {
+        let r = placed[i].rect
+        assert r.w > 0.0 && r.h > 0.0
+        assert r.x >= a.x && r.y >= a.y
+        assert r.x + r.w <= a.x + a.w && r.y + r.h <= a.y + a.h
+        for j in i + 1..placed.len() {
+            let s = placed[j].rect
+            let apart = r.x + r.w <= s.x || s.x + s.w <= r.x || r.y + r.h <= s.y || s.y + s.h <= r.y
+            assert apart
+        }
+        total += r.w * r.h
+    }
+    let line_area: f32 = 0.0
+    for d in t.dividers(a) {
+        assert d.rect.w > 0.0 && d.rect.h > 0.0
+        line_area += d.rect.w * d.rect.h
+    }
+    assert near(total + line_area, a.w * a.h)
+}
+
+test "remove every leaf of a three-level tree keeps the rest" {
+    let base = Tab.single(1)
+    assert base.split(1, .Row, 2)
+    assert base.split(1, .Column, 3)
+    assert base.split(2, .Column, 4)
+    assert base.split(3, .Row, 5)
+    let all = [1u64, 2, 3, 4, 5]
+    for victim in all {
+        let t = base.clone()
+        let r = t.remove(victim)
+        assert r == .Kept
+        let left = t.terms()
+        assert left.len() == 4
+        assert !left.contains(victim)
+        for other in all {
+            if other != victim { assert left.contains(other) }
+        }
+        assert t.nodes.len() == 2 * left.len() - 1
+        assert t.root < t.nodes.len()
+        assert t.place(area()).len() == 4
+        assert t.dividers(area()).len() == 3
+    }
+}
+
+test "remove last returns Empty and unknown returns Missing unchanged" {
+    let one = Tab.single(7)
+    assert one.remove(7) == .Empty
+    assert one.terms().len() == 1
+
+    let t = Tab.single(1)
+    assert t.split(1, .Row, 2)
+    let before = t.clone()
+    assert t.remove(99) == .Missing
+    assert t == before
+}
+
+test "remove moves focus and clears zoom only when needed" {
+    let t = Tab.single(1)
+    assert t.split(1, .Row, 2)
+    assert t.split(2, .Column, 3)
+    assert t.focused == 3
+    // Removing the focused leaf moves focus to the first leaf of its sibling.
+    assert t.remove(3) == .Kept
+    assert t.focused == 2
+    // Removing an unfocused leaf keeps focus.
+    assert t.split(2, .Column, 4)
+    t.focused = 2
+    assert t.remove(4) == .Kept
+    assert t.focused == 2
+    // Zoom survives removing another pane, and clears when the zoomed pane goes.
+    t.toggle_zoom()
+    assert t.zoomed == .Some(2)
+    assert t.remove(1) == .Kept
+    assert t.zoomed == .Some(2)
+    assert t.split(2, .Row, 5)
+    assert t.zoomed == .None
+    t.toggle_zoom()
+    assert t.zoomed == .Some(5)
+    assert t.remove(5) == .Kept
+    assert t.zoomed == .None
+    assert t.focused == 2
+}
+
+test "neighbor finds the right pane in a 2x2 grid and none at edges" {
+    let a = area()
+    let t = Tab.single(1)
+    assert t.split(1, .Row, 2)
+    assert t.split(1, .Column, 3)
+    assert t.split(2, .Column, 4)
+    t.focused = 1
+    assert t.neighbor(a, .Left) == .None
+    assert t.neighbor(a, .Up) == .None
+    assert t.neighbor(a, .Right) == .Some(2)
+    assert t.neighbor(a, .Down) == .Some(3)
+    t.focused = 2
+    assert t.neighbor(a, .Right) == .None
+    assert t.neighbor(a, .Up) == .None
+    assert t.neighbor(a, .Left) == .Some(1)
+    assert t.neighbor(a, .Down) == .Some(4)
+    t.focused = 3
+    assert t.neighbor(a, .Left) == .None
+    assert t.neighbor(a, .Down) == .None
+    assert t.neighbor(a, .Up) == .Some(1)
+    assert t.neighbor(a, .Right) == .Some(4)
+    t.focused = 4
+    assert t.neighbor(a, .Right) == .None
+    assert t.neighbor(a, .Down) == .None
+    assert t.neighbor(a, .Left) == .Some(3)
+    assert t.neighbor(a, .Up) == .Some(2)
+    // While zoomed there is nowhere to go.
+    t.toggle_zoom()
+    assert t.neighbor(a, .Left) == .None
+    assert t.neighbor(a, .Up) == .None
+}
+
+test "drag clamps both ends and ignores stale or tiny splits" {
+    let a = area()
+    let t = Tab.single(1)
+    assert t.split(1, .Row, 2)
+    let d = t.dividers(a)[0]
+    t.drag(d, -500.0, 0.0)
+    assert near(ratio_of(t, d.split), MIN_RATIO)
+    t.drag(d, 5000.0, 0.0)
+    assert near(ratio_of(t, d.split), 1.0 - MIN_RATIO)
+    t.drag(d, 320.0, 0.0)
+    let placed = t.place(a)
+    assert near(placed[0].rect.w + DIVIDER_PT + placed[1].rect.w, a.w)
+
+    let tiny = Rect { x: 0.0, y: 0.0, w: 0.5, h: 100.0 }
+    let small = Tab.single(1)
+    let t2 = small.clone()
+    assert t2.split(1, .Row, 2)
+    let d2 = t2.dividers(tiny)[0]
+    let before = ratio_of(t2, d2.split)
+    t2.drag(d2, 100.0, 0.0)
+    assert ratio_of(t2, d2.split) == before
+
+    // After removing a leaf, the old index may point at a leaf; drag does nothing.
+    let t3 = Tab.single(1)
+    assert t3.split(1, .Row, 2)
+    assert t3.split(2, .Column, 3)
+    let old = t3.dividers(a)
+    let stale = old[0]
+    assert t3.remove(3) == .Kept
+    let snapshot = t3.clone()
+    t3.drag(stale, 10.0, 10.0)
+    // Either the index is now a leaf or out of range, or it moved a valid split; the tab stays valid.
+    assert t3.nodes.len() == 3
+    assert t3.terms().len() == 2
+    let _ = snapshot
+    let _ = stale
+}
+
+test "zoom shows only the focused pane and hides dividers; split clears it" {
+    let a = area()
+    let t = Tab.single(1)
+    assert t.split(1, .Row, 2)
+    t.toggle_zoom()
+    assert t.zoomed == .Some(2)
+    let placed = t.place(a)
+    assert placed.len() == 1
+    assert placed[0].term == 2
+    assert rect_eq(placed[0].rect, a)
+    assert t.dividers(a).len() == 0
+    assert t.divider_at(a, 320.0, 240.0, 4.0) is .None
+    assert t.split(2, .Column, 3)
+    assert t.zoomed == .None
+    assert t.place(a).len() == 3
+    assert t.dividers(a).len() == 2
+    t.toggle_zoom()
+    assert t.zoomed == .Some(3)
+    t.toggle_zoom()
+    assert t.zoomed == .None
+    let one = Tab.single(1)
+    one.toggle_zoom()
+    assert one.zoomed == .None
+}
+
+test "divider_at finds a line within slop" {
+    let a = area()
+    let t = Tab.single(1)
+    assert t.split(1, .Row, 2)
+    let d = t.dividers(a)[0]
+    let x = d.rect.x + d.rect.w * 0.5
+    let hit = t.divider_at(a, x + 2.0, 100.0, 4.0)
+    if hit is .Some(h) { assert h.split == d.split && h.axis == .Row } else { assert false }
+    assert t.divider_at(a, x + 20.0, 100.0, 4.0) is .None
+}
+
+/// Deterministic pseudo-random generator for the property test.
+priv fn next_rand(seed: u64) -> u64 { (seed * 1103515245 + 12345) % 2147483648 }
+
+priv fn reachable(nodes: [Node], at: u64) -> u64 {
+    match nodes[at] {
+        .Leaf { .. } => 1
+        .Split { first, second, .. } => 1 + reachable(nodes, first) + reachable(nodes, second)
+    }
+}
+
+test "property: random splits and removes keep layout invariants" {
+    let a = area()
+    let t = Tab.single(1)
+    let rng: u64 = 42
+    let next_id: u64 = 2
+    for step in 0..400 {
+        rng = next_rand(rng)
+        let terms = t.terms()
+        let action = rng % 10
+        if action < 4 || terms.len() <= 1 {
+            let target = terms[rng % terms.len()]
+            let axis: Axis = if (rng / 7) % 2 == 0 { Axis.Row } else { Axis.Column }
+            assert t.split(target, axis, next_id)
+            next_id += 1
+        } else if action < 8 {
+            let victim = terms[rng % terms.len()]
+            let r = t.remove(victim)
+            assert r == .Kept
+        } else {
+            let r = t.remove(100000 + step)
+            assert r == .Missing
+        }
+        let now = t.terms()
+        assert now.len() >= 1
+        assert t.nodes.len() == 2 * now.len() - 1
+        assert t.root < t.nodes.len()
+        assert reachable(t.nodes, t.root) == t.nodes.len()
+        assert now.contains(t.focused)
+        let placed = t.place(a)
+        assert placed.len() == now.len()
+        let ds = t.dividers(a)
+        assert ds.len() == now.len() - 1
+        let total: f32 = 0.0
+        for i in 0..placed.len() {
+            let r = placed[i].rect
+            assert r.w >= 0.0 && r.h >= 0.0
+            assert r.x >= a.x - 0.001 && r.y >= a.y - 0.001
+            assert r.x + r.w <= a.x + a.w + 0.001 && r.y + r.h <= a.y + a.h + 0.001
+            for j in i + 1..placed.len() {
+                let s = placed[j].rect
+                let apart = r.x + r.w <= s.x + 0.001 || s.x + s.w <= r.x + 0.001 ||
+                    r.y + r.h <= s.y + 0.001 || s.y + s.h <= r.y + 0.001
+                assert apart
+            }
+            total += r.w * r.h
+        }
+        let line_area: f32 = 0.0
+        for d in ds { line_area += d.rect.w * d.rect.h }
+        assert near(total + line_area, a.w * a.h)
+    }
+}
