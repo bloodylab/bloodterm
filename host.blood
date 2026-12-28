@@ -1,0 +1,624 @@
+/// The window and the shells behind it. This is the only part that does I/O: it moves bytes
+/// between shells and panes, sends input to the right place, and draws when something changed.
+namespace bloodterm.host
+
+priv const EVENTS: u64 = 64
+priv const TEXT_CAP: u64 = 4096
+priv const READS_PER_TURN: u64 = 16
+priv const FRAME_NS: u64 = 8_000_000
+/// How long to wait for events when no shell can wake the window.
+priv const POLL_MS: u64 = 4
+/// How long to wait when every shell can.
+priv const IDLE_MS: u64 = 250
+priv const PASSWORD_CHECK_NS: u64 = 50_000_000
+priv const NOTICE_NS: u64 = 4_000_000_000
+priv const DEFAULT_COLS: u64 = 100
+priv const DEFAULT_ROWS: u64 = 30
+/// Our own event kind: a shell has output.
+priv const EV_SHELL: u32 = 0x5101
+
+pub struct Options {
+    /// Run this instead of an interactive shell.
+    pub command: str = ""
+    pub dir: str = ""
+    /// Draw one frame to this PNG without opening a window, then exit.
+    pub screenshot: Option<str> = .None
+    pub config: bloodterm.config.Config = bloodterm.config.Config {}
+    pub problems: Vec<str> = []
+}
+
+/// One terminal as the user sees it. Its shell is the `Shell` at the same index.
+struct Term {
+    id: u64
+    pane: ui.terminal.PaneState
+    title: str
+}
+
+struct Shell {
+    io: ui.terminal.LocalSession
+    wake: Option<ui.FdWake>
+    ended: bool = false
+    password_checked_ns: u64 = 0
+}
+
+/// Everything drawing needs, and nothing that must be closed.
+struct Screen {
+    terms: Vec<Term>
+    tabs: Vec<bloodterm.layout.Tab>
+    active: u64 = 0
+    theme: ui.terminal.Theme
+    metrics: ui.terminal.CellMetrics
+    w: f32
+    h: f32
+    lead: f32
+    notice: str = ""
+}
+
+struct App {
+    s: Screen
+    /// `shells[i]` belongs to `s.terms[i]`.
+    shells: Vec<Shell>
+    next_id: u64 = 1
+    config: bloodterm.config.Config
+    keymap: bloodterm.keymap.Keymap
+    theme_kind: ui.terminal.ThemeKind
+    font_size: f32
+    faces: Faces
+    platform: ui.terminal.HostPlatform
+    limits: ui.terminal.KittyTransferLimits
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Pane that a held mouse button belongs to.
+    grab: Option<u64> = .None
+    notice_until_ns: u64 = 0
+    open: bool = true
+    dirty: bool = true
+}
+
+@derive(Copy)
+struct Faces { bold: u8, italic: u8, bold_italic: u8 }
+
+// --- layout -----------------------------------------------------------------
+
+priv fn body(s: Screen) -> bloodterm.layout.Rect {
+    let top = bloodterm.chrome.BAR_PT
+    bloodterm.layout.Rect { x: 0.0, y: top, w: s.w, h: std.f32.max(0.0, s.h - top) }
+}
+
+priv fn term_at(s: Screen, id: u64) -> Option<u64> {
+    for i in 0..s.terms.len() { if s.terms[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn focused(s: Screen) -> Option<u64> {
+    if s.active >= s.tabs.len() { return .None }
+    term_at(s, s.tabs[s.active].focused)
+}
+
+priv fn rect_of(s: Screen, id: u64) -> Option<bloodterm.layout.Rect> {
+    if s.active >= s.tabs.len() { return .None }
+    for p in s.tabs[s.active].place(body(s)) { if p.term == id { return .Some(p.rect) } }
+    .None
+}
+
+priv fn bar(s: Screen) -> bloodterm.chrome.Bar {
+    let titles: Vec<str> = []
+    for t in s.tabs {
+        titles.push(if term_at(s, t.focused) is .Some(i) { s.terms[i].title.clone() } else { "" })
+    }
+    bloodterm.chrome.Bar { titles, active: s.active, width: s.w, lead: s.lead, theme: s.theme.clone() }
+}
+
+// --- drawing ----------------------------------------------------------------
+
+priv fn draw(s: Screen, mut v: ui.View<u8>) {
+    let ground = v.style(ui.Style { bg: .Some(ui.terminal.srgb_to_ui(s.theme.bg, 1.0)), clip_children: true })
+    let line = v.style(ui.Style { bg: .Some(ui.terminal.srgb_to_ui(s.theme.fg, 0.18)) })
+    v.stack("root", ui.Box { style: ground, w: .Fill, h: .Fill }) { mut v =>
+        v.col("top", ui.Box { w: .Fill, h: .Fill }) { mut v => bloodterm.chrome.draw_bar(bar(s), mut v) }
+        if s.active < s.tabs.len() {
+            let clip = v.style(ui.Style { clip_children: true })
+            for p in s.tabs[s.active].place(body(s)) {
+                v.col_ix(p.term, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: p.rect.x, top: p.rect.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.stack("pane", ui.Box { style: clip, w: .Fixed { pt: p.rect.w }, h: .Fixed { pt: p.rect.h } }) { mut v =>
+                        if term_at(s, p.term) is .Some(i) { ui.terminal.view_pane(s.terms[i].pane, mut v) }
+                    }
+                }
+            }
+        }
+        let _ = line
+    }
+}
+
+// --- shells -----------------------------------------------------------------
+
+priv fn shell_path(c: bloodterm.config.Config) -> str needs { std.sys.Env } {
+    if c.shell.len() > 0 { return c.shell.clone() }
+    if std.sys.Env.var("SHELL") is .Some(s) && s.len() > 0 { return s }
+    "/bin/sh"
+}
+
+/// Starts a shell sized for `size`. Returns its id, or a message for the user.
+priv fn open_term(mut a: App, sh: ui.Window, command: str, dir: str, now: u64) -> Result<u64, str>
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Env }
+{
+    let area = body(a.s)
+    let size = a.s.metrics.grid_for(area.w, area.h)
+    let program = shell_path(a.config)
+    let args: Vec<str> = if command.len() > 0 { ["-c", command.clone()] } else { ["-l"] }
+    let cwd = if dir.len() > 0 { dir.clone() } else { std.sys.Env.var("HOME") ?? "" }
+    let env: Vec<(str, str)> = [("TERM_PROGRAM", "bloodterm"), ("TERM_PROGRAM_VERSION", bloodterm.VERSION)]
+    let started: Result<ui.terminal.LocalSession, std.sys.IoError> = try ui.terminal.LocalSession.spawn_with_env(program, args, cwd, size, env)
+    match move started {
+        .Err(e) => .Err("Could not start $program: $e")
+        .Ok(shell) => {
+            let wake: Option<ui.FdWake> = if shell.wait_handle().as_raw_fd() is .Some(fd) { sh.watch_fd(fd, EV_SHELL) } else { .None }
+            let pane = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, a.theme_kind, a.config.scrollback, a.platform)
+            style_pane(a, mut pane, sh.has_cap(ui.CAP_ICONS))
+            let id = a.next_id
+            a.next_id += 1
+            a.s.terms.push(Term { id, pane: move pane, title: "Terminal" })
+            a.shells.push(Shell { io: move shell, wake: move wake })
+            .Ok(id)
+        }
+    }
+}
+
+priv fn style_pane(a: App, mut pane: ui.terminal.PaneState, icons: bool) {
+    pane.set_custom_theme(a.s.theme.clone(), a.theme_kind)
+    pane.set_metrics(a.s.metrics, a.font_size)
+    pane.bold_face = a.faces.bold
+    pane.italic_face = a.faces.italic
+    pane.bold_italic_face = a.faces.bold_italic
+    pane.color_emoji_icons = icons
+    pane.cursor_blink_enabled = a.config.cursor_blink
+    pane.copy_on_select = a.config.copy_on_select
+    if a.config.option_as_alt { pane.set_option_as_alt(.Both) }
+}
+
+/// Reads what shell `i` has written. Returns true if it said anything or ended.
+priv fn pump(mut a: App, i: u64, mut rx: std.bytes.Bytes, now: u64, mut out: Vec<ui.terminal.PaneAction>) -> bool
+    needs { pty.PtySys, std.os.Libc, ui.terminal.KittyTransferSys, ui.WindowHost }
+{
+    if a.shells[i].ended { return false }
+    if a.shells[i].io.has_pending_tx() { let _ = try a.shells[i].io.flush_tx() }
+    let any = false
+    for _ in 0..READS_PER_TURN {
+        rx.clear()
+        let got: ui.terminal.PollRead = try { a.shells[i].io.poll_read(mut rx)? } catch { std.sys.IoError { .. } => .Eof }
+        match got {
+            .Ready(_) => { a.s.terms[i].pane.feed_local_deferred(rx.view_of(), now, a.limits, mut out); any = true }
+            .Pending => break
+            .Eof => { a.shells[i].ended = true; any = true; break }
+        }
+    }
+    if a.shells[i].wake is .Some(w) { let _ = w.rearm() }
+    any
+}
+
+// --- actions ----------------------------------------------------------------
+
+/// `asked` is true when the user caused these, which lets them use the clipboard freely.
+priv fn perform(mut a: App, i: u64, sh: ui.Window, mut actions: Vec<ui.terminal.PaneAction>, now: u64, asked: bool)
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc }
+{
+    let todo = std.mem.replace(mut actions, [])
+    for act in move todo {
+        match move act {
+            .SendBytes(b) => { let _ = try a.shells[i].io.send(b.view_of()) }
+            .ResizePty { size, pixels } => { let _ = try a.shells[i].io.resize(size, pixels) }
+            .CopyText(text) => if asked || a.config.clipboard_write { let _ = sh.clipboard_write(text) }
+            .RequestPaste => if asked && sh.clipboard_read() is .Some(text) && text.len() > 0 {
+                let more: Vec<ui.terminal.PaneAction> = []
+                a.s.terms[i].pane.handle_input(.Paste(text), now, mut more)
+                perform(mut a, i, sh, mut more, now, false)
+            }
+            .OpenLink(.Url(url)) => if asked && ui.terminal.is_safe_uri_scheme(url) { let _ = try ui.desktop.open_url(url) }
+            .OpenLink(.File { path, .. }) => if asked { let _ = try ui.desktop.reveal_file(path) }
+            .TitleChanged(t) => { a.s.terms[i].title = move t; a.dirty = true }
+            .Bell | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => {}
+        }
+    }
+}
+
+priv fn say(mut a: App, text: str, now: u64) {
+    a.s.notice = text.clone()
+    a.notice_until_ns = now + NOTICE_NS
+    a.dirty = true
+}
+
+/// Gives a pane the size of its place. The pane then tells its shell.
+priv fn fit_panes(mut a: App, sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {
+    if a.s.active >= a.s.tabs.len() { return }
+    for p in a.s.tabs[a.s.active].place(body(a.s)) {
+        if term_at(a.s, p.term) is .Some(i) {
+            let acts: Vec<ui.terminal.PaneAction> = []
+            a.s.terms[i].pane.handle_input(.Resize { width_pt: p.rect.w, height_pt: p.rect.h }, now, mut acts)
+            perform(mut a, i, sh, mut acts, now, false)
+        }
+    }
+    a.dirty = true
+}
+
+// --- fonts ------------------------------------------------------------------
+
+priv fn bind(mut sh: ui.Window, slot: u8, weight: u8, names: [str]) -> u8 needs { ui.WindowHost } {
+    for n in names { if sh.font(slot, n, weight) { return slot } }
+    ui.FACE_MONO
+}
+
+/// Finds bold and italic faces. A PostScript name matches exactly, so a missing face is noticed.
+priv fn bind_faces(mut sh: ui.Window) -> Faces needs { ui.WindowHost } {
+    Faces {
+        bold: bind(mut sh, ui.FACE_USER, 3, ["SF Mono", "Menlo", "DejaVu Sans Mono"])
+        italic: bind(mut sh, ui.FACE_USER + 1, 0, ["SFMono-RegularItalic", "Menlo-Italic", "DejaVuSansMono-Oblique"])
+        bold_italic: bind(mut sh, ui.FACE_USER + 2, 0, ["SFMono-BoldItalic", "Menlo-BoldItalic", "DejaVuSansMono-BoldOblique"])
+    }
+}
+
+priv fn measure(sh: ui.Window, size: f32, headless: bool) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let base = ui.terminal.CellMetrics.default_mono()
+    let ten = sh.measure_text("MMMMMMMMMM", size, ui.FACE_MONO, "")
+    let cell_w = if std.f32.is_finite(ten) && ten > 10.0 { ten / 10.0 } else { base.cell_w * size / 13.0 }
+    let scale = if headless { 2.0 } else if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale * sh.ui_scale() } else { 1.0 }
+    if sh.font_metrics(size, ui.FACE_MONO) is .Some(f) && f.valid() {
+        return ui.terminal.CellMetrics { cell_w, cell_h: f.line_h() * 1.12, ascent: f.ascent, descent: f.descent, scale_factor: scale, ..base }
+    }
+    ui.terminal.CellMetrics { cell_w, cell_h: base.cell_h * size / 13.0, scale_factor: scale, ..base }
+}
+
+priv fn set_font_size(mut a: App, sh: ui.Window, size: f32, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {
+    a.font_size = std.f32.max(6.0, std.f32.min(48.0, size))
+    a.s.metrics = measure(sh, a.font_size, false)
+    for i in 0..a.s.terms.len() { a.s.terms[i].pane.set_metrics(a.s.metrics, a.font_size) }
+    fit_panes(mut a, sh, now)
+}
+
+// --- commands ---------------------------------------------------------------
+
+priv fn focus_pane(mut a: App, sh: ui.Window, id: u64, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {
+    if a.s.active < a.s.tabs.len() { a.s.tabs[a.s.active].focused = id }
+    for i in 0..a.s.terms.len() {
+        let want = a.s.terms[i].id == id
+        if a.s.terms[i].pane.focused != want {
+            let acts: Vec<ui.terminal.PaneAction> = []
+            a.s.terms[i].pane.handle_input(.Focus(want), now, mut acts)
+            perform(mut a, i, sh, mut acts, now, false)
+        }
+    }
+    a.dirty = true
+}
+
+priv fn show_tab(mut a: App, sh: ui.Window, index: u64, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {
+    if index >= a.s.tabs.len() { return }
+    a.s.active = index
+    fit_panes(mut a, sh, now)
+    let id = a.s.tabs[index].focused
+    focus_pane(mut a, sh, id, now)
+}
+
+priv fn new_tab(mut a: App, sh: ui.Window, command: str, dir: str, now: u64)
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env }
+{
+    match open_term(mut a, sh, command, dir, now) {
+        .Ok(id) => {
+            a.s.tabs.push(bloodterm.layout.Tab.single(id))
+            let last = a.s.tabs.len() - 1
+            show_tab(mut a, sh, last, now)
+        }
+        .Err(why) => say(mut a, why, now)
+    }
+}
+
+priv fn split(mut a: App, sh: ui.Window, axis: bloodterm.layout.Axis, now: u64)
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env }
+{
+    if a.s.active >= a.s.tabs.len() { return }
+    let from = a.s.tabs[a.s.active].focused
+    match open_term(mut a, sh, "", "", now) {
+        .Ok(id) => {
+            let _ = a.s.tabs[a.s.active].split(from, axis, id)
+            fit_panes(mut a, sh, now)
+            focus_pane(mut a, sh, id, now)
+        }
+        .Err(why) => say(mut a, why, now)
+    }
+}
+
+priv fn close_shell(move shell: Shell) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
+    let Shell { io, wake, .. } = move shell
+    if move wake is .Some(w) { w.close() }
+    let _ = io.kill_and_close()
+}
+
+/// Ends a shell and frees what it held.
+priv fn drop_term(mut a: App, mut sh: ui.Window, i: u64) needs { ui.WindowHost, pty.PtySys, std.os.Libc } {
+    a.s.terms[i].pane.release_gpu_media(mut sh)
+    let _ = a.s.terms.try_remove(i)
+    if move a.shells.try_remove(i) is .Some(shell) { close_shell(move shell) }
+}
+
+/// Closes a pane, and its tab or the window if it was the last one there.
+priv fn close_term(mut a: App, mut sh: ui.Window, id: u64, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {
+    if term_at(a.s, id) is .Some(i) { drop_term(mut a, mut sh, i) }
+    if a.grab == .Some(id) { a.grab = .None }
+    let t: u64 = 0
+    while t < a.s.tabs.len() {
+        // Until `Tab.remove` exists, a tab closes with its focused pane.
+        if a.s.tabs[t].focused == id { let _ = a.s.tabs.try_remove(t) } else { t += 1 }
+    }
+    if a.s.tabs.len() == 0 { a.open = false; return }
+    let next = if a.s.active >= a.s.tabs.len() { a.s.tabs.len() - 1 } else { a.s.active }
+    show_tab(mut a, sh, next, now)
+}
+
+priv fn command(mut a: App, mut sh: ui.Window, c: bloodterm.keymap.Command, now: u64)
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env }
+{
+    let n = a.s.tabs.len()
+    match c {
+        .NewTab => new_tab(mut a, sh, "", "", now)
+        .Close => if a.s.active < n { let id = a.s.tabs[a.s.active].focused; close_term(mut a, mut sh, id, now) }
+        .NextTab => if n > 0 { let to = (a.s.active + 1) % n; show_tab(mut a, sh, to, now) }
+        .PrevTab => if n > 0 { let to = (a.s.active + n - 1) % n; show_tab(mut a, sh, to, now) }
+        .SelectTab { index } => show_tab(mut a, sh, index, now)
+        .SplitRight => split(mut a, sh, .Row, now)
+        .SplitDown => split(mut a, sh, .Column, now)
+        .FontBigger => { let s = a.font_size + 1.0; set_font_size(mut a, sh, s, now) }
+        .FontSmaller => { let s = a.font_size - 1.0; set_font_size(mut a, sh, s, now) }
+        .FontReset => { let s = a.config.font_size; set_font_size(mut a, sh, s, now) }
+        .Copy => send(mut a, sh, .Copy, now)
+        .Paste => send(mut a, sh, .Paste(""), now)
+        .Find => send(mut a, sh, .OpenFind, now)
+        .ClearScrollback => if focused(a.s) is .Some(i) { a.s.terms[i].pane.clear_scrollback() }
+        .Quit => a.open = false
+        .Focus { .. } | .ToggleZoom | .ReloadConfig | .Palette => {}
+    }
+}
+
+/// Gives the focused pane an input the user asked for.
+priv fn send(mut a: App, sh: ui.Window, input: ui.terminal.PaneInput, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {
+    if focused(a.s) is .Some(i) {
+        let acts: Vec<ui.terminal.PaneAction> = []
+        a.s.terms[i].pane.handle_input(input, now, mut acts)
+        perform(mut a, i, sh, mut acts, now, true)
+    }
+}
+
+// --- input ------------------------------------------------------------------
+
+priv fn typed_text(sh: ui.Window, kind: u32) -> str needs { ui.WindowHost } {
+    if kind != ui.engine.EV_PREEDIT && kind != ui.engine.EV_COMMIT { return "" }
+    let raw = Vec.filled<u8>(TEXT_CAP, 0)
+    let n = if kind == ui.engine.EV_PREEDIT { sh.ime_preedit(mut raw.items.slice_mut(0, TEXT_CAP)) } else { sh.ime_commit(mut raw.items.slice_mut(0, TEXT_CAP)) }
+    std.text.from_utf8_slice(raw[0..n]) ?? ""
+}
+
+/// Event positions are in 1/16 points.
+priv fn points(v: i32) -> f32 { v.to_f32() / 16.0 }
+
+priv fn route(mut a: App, mut sh: ui.Window, mut scene: ui.Scene<u8>, ev: ui.engine.HostEvent, mut tracker: ui.terminal.InputTracker, now: u64)
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, std.sys.Env }
+{
+    if ev.kind == EV_SHELL { return }
+    if ev.kind == ui.engine.EV_QUIT { a.open = false; return }
+    if ev.kind == ui.engine.EV_RESIZE {
+        a.s.w = points(ev.a)
+        a.s.h = points(ev.b)
+        let size_now = ui.Input.Resize { width: a.s.w, height: a.s.h }
+        scene.input_with(mut a.s, size_now, draw, { mut _s, move _m, move c => move c })
+        let size = a.font_size
+        set_font_size(mut a, sh, size, now)
+        return
+    }
+    let mods = ui.terminal.mods_from_host_for(ev.mods, a.platform)
+    if ev.kind == ui.engine.EV_KEY {
+        let letter = if ev.a >= 65 && ev.a <= 90 { ev.a + 32 } else { ev.a }
+        let chord = bloodterm.keymap.Chord { key: letter, ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift, super_key: mods.super_key }
+        if a.keymap.find(chord) is .Some(c) { command(mut a, mut sh, c, now); return }
+    }
+    let pointer = ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP || ev.kind == ui.engine.EV_MOVE
+    if pointer { a.x = points(ev.a); a.y = points(ev.b) }
+    if ev.kind == ui.engine.EV_DOWN && a.y < bloodterm.chrome.BAR_PT {
+        match bloodterm.chrome.bar_hit(bar(a.s), a.x, a.y) {
+            .Tab { index } => show_tab(mut a, sh, index, now)
+            .CloseTab { index } => if index < a.s.tabs.len() { let id = a.s.tabs[index].focused; close_term(mut a, mut sh, id, now) }
+            .NewTab => command(mut a, mut sh, .NewTab, now)
+            .Empty => {}
+        }
+        return
+    }
+    // The pointer goes to the pane under it, or the one that holds the button. The rest goes to
+    // the focused pane.
+    let target = focused(a.s)
+    if pointer || ev.kind == ui.engine.EV_SCROLL {
+        if a.s.active >= a.s.tabs.len() { return }
+        let hit: Option<u64> = a.grab
+        if hit is .None {
+            for p in a.s.tabs[a.s.active].place(body(a.s)) {
+                let r = p.rect
+                if a.x >= r.x && a.x < r.x + r.w && a.y >= r.y && a.y < r.y + r.h { hit = .Some(p.term) }
+            }
+        }
+        let .Some(id) = hit else { return }
+        if ev.kind == ui.engine.EV_DOWN {
+            a.grab = .Some(id)
+            if a.s.tabs[a.s.active].focused != id { focus_pane(mut a, sh, id, now) }
+        }
+        if ev.kind == ui.engine.EV_UP { a.grab = .None }
+        target = term_at(a.s, id)
+    }
+    let .Some(i) = target else { return }
+    let r = rect_of(a.s, a.s.terms[i].id) ?? body(a.s)
+    let local = if pointer {
+        ui.engine.HostEvent { a: ((a.x - r.x) * 16.0).to_i32(), b: ((a.y - r.y) * 16.0).to_i32(), t_ns: now, ..ev }
+    } else { ui.engine.HostEvent { t_ns: now, ..ev } }
+    a.s.terms[i].pane.flush_snapshot()
+    let context = ui.terminal.InputContext {
+        overlay_open: !(a.s.terms[i].pane.overlay is .None)
+        has_selection: a.s.terms[i].pane.selection is .Some
+        platform: a.platform
+    }
+    let text = typed_text(sh, ev.kind)
+    let input = ui.terminal.translate_host_event(local, a.s.metrics, a.s.terms[i].pane.term.size(), a.x - r.x, a.y - r.y, context, text, mut tracker)
+    if input is .Some(what) {
+        let acts: Vec<ui.terminal.PaneAction> = []
+        a.s.terms[i].pane.handle_input(what, now, mut acts)
+        perform(mut a, i, sh, mut acts, now, true)
+    }
+}
+
+/// Puts the input method's window next to the cursor.
+priv fn place_ime(a: App, mut sh: ui.Window) needs { ui.WindowHost } {
+    if !sh.has_cap(ui.CAP_IME) { return }
+    let .Some(i) = focused(a.s) else { return }
+    let r = rect_of(a.s, a.s.terms[i].id) ?? body(a.s)
+    if a.s.terms[i].pane.snap.cursor is .Visible { row, col, .. } {
+        let m = a.s.metrics
+        let at = ui.Rect.new(r.x + m.pad_x + col.to_f32() * m.cell_w, r.y + m.pad_y + row.to_f32() * m.cell_h, m.cell_w, m.cell_h)
+        let _ = sh.set_ime_cursor(ui.ImeCursor.at(at, 0, 0))
+    }
+}
+
+// --- running ----------------------------------------------------------------
+
+/// Draws if anything visible changed.
+priv fn show(mut a: App, mut sh: ui.Window, mut scene: ui.Scene<u8>, headless: bool) needs { ui.WindowHost } {
+    for i in 0..a.s.terms.len() {
+        a.s.terms[i].pane.flush_snapshot()
+        if a.s.terms[i].pane.has_pending_media_sync() { a.s.terms[i].pane.sync_gpu_media(mut sh) }
+        if a.s.terms[i].pane.dirty { a.s.terms[i].pane.dirty = false; a.dirty = true }
+    }
+    if a.dirty {
+        a.dirty = false
+        scene.invalidate()
+        let kind = scene.step_host_with(a.s, mut sh, draw)
+        if headless { let _ = sh.present_offscreen(mut scene, kind, false) } else { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
+        for i in 0..a.s.terms.len() { a.s.terms[i].pane.mark_presented() }
+        place_ime(a, mut sh)
+        if sh.has_cap(ui.CAP_A11Y) { let _ = sh.flush_a11y() }
+    } else if sh.has_pending_submit() { let _ = sh.present(mut scene, .Idle, false) }
+}
+
+/// Reads shells, advances panes, and closes the ones whose shell ended. Returns true if any spoke.
+priv fn turn(mut a: App, mut sh: ui.Window, mut rx: std.bytes.Bytes, now: u64)
+    -> bool needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc, ui.terminal.KittyTransferSys }
+{
+    let any = false
+    let acts: Vec<ui.terminal.PaneAction> = []
+    for i in 0..a.s.terms.len() {
+        if pump(mut a, i, mut rx, now, mut acts) { any = true }
+        a.s.terms[i].pane.tick(now, mut acts)
+        perform(mut a, i, sh, mut acts, now, false)
+        if !a.shells[i].ended && now - a.shells[i].password_checked_ns > PASSWORD_CHECK_NS {
+            a.shells[i].password_checked_ns = now
+            a.s.terms[i].pane.set_password_input(a.shells[i].io.line_mode().is_password_prompt())
+        }
+    }
+    if a.s.notice.len() > 0 && now >= a.notice_until_ns { a.s.notice = ""; a.dirty = true }
+    any
+}
+
+pub fn run(o: Options) -> u8
+    needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+{
+    let platform = ui.terminal.HostPlatform.current()
+    let headless = o.screenshot is .Some
+    let found = bloodterm.themes.find(o.config.theme)
+    let chosen = match move found {
+        .Some(e) => move e
+        .None => bloodterm.themes.Entry { name: "blood-dark", theme: ui.terminal.Theme.dark(), kind: .Dark }
+    }
+    let base = ui.terminal.CellMetrics.default_mono()
+    let w = DEFAULT_COLS.to_f32() * base.cell_w + base.pad_x * 2.0
+    let h = DEFAULT_ROWS.to_f32() * base.cell_h + base.pad_y * 2.0 + bloodterm.chrome.BAR_PT
+    let mode: ui.SurfaceMode = if headless { .Headless { scale: .Retina2x } } else { .Standard { start_hidden: true, tabbed: true, min_w_pt: 320.0, min_h_pt: 200.0 } }
+    let look: ui.tokens.Theme = if chosen.kind is .Light { .Light } else { .Dark }
+    let sh = ui.Window.open(w, h, "Bloodterm", look, mode)
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("bloodterm: could not open a window")
+        return 2
+    }
+    if o.config.font_family.len() > 0 { let _ = sh.font(ui.FACE_MONO, o.config.font_family, 0) }
+    let faces = bind_faces(mut sh)
+    let metrics = measure(sh, o.config.font_size, headless)
+    let a = App {
+        s: Screen { terms: [], tabs: [], theme: chosen.theme.clone(), metrics, w, h, lead: if platform is .MacOs { bloodterm.chrome.MAC_LEAD_PT } else { 8.0 } }
+        shells: []
+        config: o.config.clone(), keymap: bloodterm.keymap.defaults(platform)
+        theme_kind: chosen.kind, font_size: o.config.font_size, faces, platform
+        limits: ui.terminal.KittyTransferLimits.local_with_tmpdir(std.sys.Env.var("TMPDIR"))
+    }
+    let scene = ui.Scene.open<u8>(512, w, h)
+    scene.prefer(.Instant)
+    let rx = std.bytes.Bytes.with_capacity(65_536)
+    let tracker = ui.terminal.InputTracker.new()
+    let started = std.sys.Clock.now()
+    new_tab(mut a, sh, o.command, o.dir, started)
+    let code: u8 = 0
+    if a.s.tabs.len() == 0 {
+        std.sys.Stdio.eprintln("bloodterm: ${a.s.notice}")
+        code = 1
+    } else if o.screenshot is .Some(path) {
+        // Give the command time to finish: stop once it has ended or been quiet for a while.
+        let last = started
+        loop {
+            let now = std.sys.Clock.now()
+            if turn(mut a, mut sh, mut rx, now) { last = now }
+            if a.shells[0].ended || now - last > 1_000_000_000 || now - started > 10_000_000_000 { break }
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+        a.dirty = true
+        show(mut a, mut sh, mut scene, true)
+        if !sh.screenshot(path) { std.sys.Stdio.eprintln("bloodterm: could not write $path"); code = 1 }
+    } else {
+        if o.problems.len() > 0 { say(mut a, "Settings: ${o.problems[0]}", started) }
+        show(mut a, mut sh, mut scene, false)
+        sh.set_visible(true)
+        let blank = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+        let events = Vec.filled<ui.engine.HostEvent>(EVENTS, blank)
+        let drawn = started
+        while a.open {
+            let now = std.sys.Clock.now()
+            let spoke = turn(mut a, mut sh, mut rx, now)
+            close_ended(mut a, mut sh, now)
+            if !a.open { break }
+            // Keep up with fast output by drawing at most once per frame.
+            if now - drawn >= FRAME_NS { show(mut a, mut sh, mut scene, false); drawn = now }
+            let wait = if spoke { 0 } else { wait_ms(a, now) }
+            let n = sh.poll(wait, mut events.items.slice_mut(0, EVENTS))
+            let at = std.sys.Clock.now()
+            for e in 0..n {
+                let ev = events[e]
+                if a.open { route(mut a, mut sh, mut scene, ev, mut tracker, at) }
+            }
+        }
+    }
+    for i in 0..a.s.terms.len() { a.s.terms[i].pane.release_gpu_media(mut sh) }
+    let App { shells, .. } = move a
+    Vec.drain_with(move shells) { move shell => close_shell(move shell) }
+    scene.close()
+    sh.close()
+    code
+}
+
+priv fn close_ended(mut a: App, mut sh: ui.Window, now: u64) needs { ui.WindowHost, ui.desktop.Host, pty.PtySys, std.os.Libc } {
+    let i: u64 = 0
+    while i < a.s.terms.len() {
+        if a.shells[i].ended { let id = a.s.terms[i].id; close_term(mut a, mut sh, id, now) } else { i += 1 }
+    }
+}
+
+/// How long the window may sleep before something needs doing.
+priv fn wait_ms(a: App, now: u64) -> u64 {
+    if a.dirty { return 1 }
+    let wait = IDLE_MS
+    for sh in a.shells { if sh.wake is .None || sh.io.has_pending_tx() { wait = std.num.min(wait, POLL_MS) } }
+    for t in a.s.terms {
+        if t.pane.dirty || t.pane.has_pending_snapshot() || t.pane.has_pending_media_sync() { return 1 }
+        if t.pane.next_tick_deadline_ns(now) is .Some(at) {
+            wait = std.num.min(wait, if at <= now { 0 } else { (at - now) / 1_000_000 + 1 })
+        }
+    }
+    wait
+}

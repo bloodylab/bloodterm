@@ -1,0 +1,28 @@
+/// Settings, read from a TOML file. Reading never fails: a bad value keeps its default and adds
+/// a line to the list of problems, so a typo can't lock you out of your terminal.
+namespace bloodterm.config
+
+pub struct Config {
+    /// Empty means the system's monospace font.
+    pub font_family: str = ""
+    pub font_size: f32 = 13.0
+    /// A name from `bloodterm.themes`.
+    pub theme: str = "blood-dark"
+    /// Empty means `$SHELL`.
+    pub shell: str = ""
+    pub scrollback: u64 = 10_000
+    pub cursor_blink: bool = true
+    pub copy_on_select: bool = false
+    /// macOS only: Option sends Alt instead of typing special characters.
+    pub option_as_alt: bool = false
+    /// Whether programs in the terminal may set the clipboard (OSC 52).
+    pub clipboard_write: bool = true
+    /// Adds prompt marks and folder tracking to zsh, bash and fish.
+    pub shell_integration: bool = true
+    /// `[keys]` entries as (chord, command), in file order. `bloodterm.keymap` checks them.
+    pub keys: Vec<(str, str)> = []
+}
+
+pub struct Loaded { pub config: Config, pub problems: Vec<str> }
+
+pub fn parse(_text: str) -> Loaded { Loaded { config: Config {}, problems: [] } }

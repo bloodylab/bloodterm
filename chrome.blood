@@ -1,0 +1,30 @@
+/// Everything the window draws around the terminals: the tab bar and the short notice at the
+/// bottom. Pure: it takes a description and draws it. `bar_hit` finds what a click landed on.
+namespace bloodterm.chrome
+
+pub const BAR_PT: f32 = 36.0
+/// Room for the macOS window buttons.
+pub const MAC_LEAD_PT: f32 = 80.0
+
+pub struct Bar {
+    pub titles: Vec<str>
+    pub active: u64
+    pub width: f32
+    /// Points to leave empty on the left.
+    pub lead: f32
+    pub theme: ui.terminal.Theme
+}
+
+@derive(Copy, Eq, Show)
+pub enum Hit { Tab { index: u64 }, CloseTab { index: u64 }, NewTab, Empty }
+
+pub fn draw_bar<Msg>(b: Bar, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(ui.terminal.srgb_to_ui(b.theme.bg, 1.0)), clip_children: true })
+    let label = v.style(ui.Style { color: .Some(ui.terminal.srgb_to_ui(b.theme.fg, 0.7)) })
+    v.row("bar", ui.Box { style: st, w: .Fill, h: .Fixed { pt: BAR_PT }, align: .Center, pad: ui.Insets { left: b.lead, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        if b.active < b.titles.len() { v.text("title", b.titles[b.active], label) }
+    }
+}
+
+/// What is at `x`, `y` in points, for a point inside the bar.
+pub fn bar_hit(_b: Bar, _x: f32, _y: f32) -> Hit { .Empty }

@@ -1,0 +1,25 @@
+/// Bloodterm's entry point.
+namespace bloodterm
+
+pub const VERSION: str = "0.1.0"
+
+/// `--screenshot FILE` and `-e COMMAND` are all the base understands.
+priv fn options(words: [str]) -> bloodterm.host.Options {
+    let o = bloodterm.host.Options {}
+    let i: u64 = 0
+    while i + 1 < words.len() {
+        if words[i] == "--screenshot" { o.screenshot = .Some(words[i + 1].clone()) }
+        if words[i] == "-e" { o.command = words[i + 1].clone() }
+        i += 1
+    }
+    o
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, ui.desktop.DesktopSys } {
+        provide { ui.desktop.Host.Live } {
+            std.sys.Process.ignore_sigpipe()
+            bloodterm.host.run(options(std.os.args()))
+        }
+    }
+}

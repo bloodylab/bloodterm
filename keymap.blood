@@ -1,0 +1,52 @@
+/// Keyboard shortcuts: which chord runs which command.
+namespace bloodterm.keymap
+
+@derive(Copy, Eq, Show)
+pub enum Command {
+    NewTab
+    /// Closes the focused pane, then its tab, then the window.
+    Close
+    NextTab
+    PrevTab
+    /// Counts from 0.
+    SelectTab { index: u64 }
+    SplitRight
+    SplitDown
+    Focus { dir: bloodterm.layout.Dir }
+    ToggleZoom
+    FontBigger
+    FontSmaller
+    FontReset
+    Copy
+    Paste
+    Find
+    ClearScrollback
+    ReloadConfig
+    Palette
+    Quit
+}
+
+/// `key` is a `HostEvent.a` code: a lowercase character, or a `ui.engine.HOST_KEY_*` value.
+@derive(Copy, Eq, Show)
+pub struct Chord { pub key: i32, pub ctrl: bool = false, pub alt: bool = false, pub shift: bool = false, pub super_key: bool = false }
+
+@derive(Copy, Eq, Show)
+pub struct Binding { pub chord: Chord, pub command: Command }
+
+pub struct Keymap { pub bindings: Vec<Binding> }
+
+pub fn defaults(platform: ui.terminal.HostPlatform) -> Keymap {
+    let mac = platform is .MacOs
+    Keymap { bindings: [
+        Binding { chord: main_chord(116, mac), command: .NewTab }
+        Binding { chord: main_chord(119, mac), command: .Close }
+    ] }
+}
+
+/// Cmd on macOS, Ctrl+Shift elsewhere, where plain Ctrl belongs to the shell.
+priv fn main_chord(key: i32, mac: bool) -> Chord { Chord { key, super_key: mac, ctrl: !mac, shift: !mac } }
+
+pub fn Keymap.find(k: Keymap, chord: Chord) -> Option<Command> {
+    for b in k.bindings { if b.chord == chord { return .Some(b.command) } }
+    .None
+}

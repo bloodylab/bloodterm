@@ -1,0 +1,119 @@
+/// Tabs and split panes as plain data: no windows, no shells, no clock.
+///
+/// A tab is a binary tree. Leaves name a terminal by id, and splits divide their area in two.
+namespace bloodterm.layout
+
+/// Width of the line between two panes, in points.
+pub const DIVIDER_PT: f32 = 1.0
+/// Neither side of a split can be dragged below this share of it.
+pub const MIN_RATIO: f32 = 0.1
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// `Row` puts the two halves side by side; `Column` stacks them.
+@derive(Copy, Eq, Show)
+pub enum Axis { Row, Column }
+
+@derive(Copy, Eq, Show)
+pub enum Dir { Left, Right, Up, Down }
+
+/// `first` and `second` index `Tab.nodes`.
+@derive(Copy, Eq, Show)
+pub enum Node {
+    Leaf { term: u64 }
+    Split { axis: Axis, ratio: f32, first: u64, second: u64 }
+}
+
+/// One terminal and where it goes.
+@derive(Copy, Eq, Show)
+pub struct Placed { pub term: u64, pub rect: Rect }
+
+/// The line of a split. `split` indexes `Tab.nodes`; `area` is what the split divides.
+@derive(Copy, Eq, Show)
+pub struct Divider { pub split: u64, pub axis: Axis, pub rect: Rect, pub area: Rect }
+
+@derive(Eq, Show)
+pub struct Tab {
+    pub nodes: Vec<Node>
+    pub root: u64
+    /// Id of the terminal that takes input.
+    pub focused: u64
+    /// When set, only this terminal is shown and it fills the tab.
+    pub zoomed: Option<u64>
+}
+
+pub fn Tab.single(term: u64) -> Tab {
+    Tab { nodes: [Node.Leaf { term }], root: 0, focused: term, zoomed: .None }
+}
+
+/// Every terminal in the tab, left to right and top to bottom.
+pub fn Tab.terms(t: Tab) -> Vec<u64> {
+    let out: Vec<u64> = []
+    collect(t.nodes, t.root, mut out)
+    out
+}
+
+priv fn collect(nodes: [Node], at: u64, mut out: Vec<u64>) {
+    match nodes[at] {
+        .Leaf { term } => out.push(term)
+        .Split { first, second, .. } => {
+            collect(nodes, first, mut out)
+            collect(nodes, second, mut out)
+        }
+    }
+}
+
+/// Splits `target`, putting `added` on the right (`Row`) or below (`Column`) and focusing it.
+/// Clears any zoom. Returns false, changing nothing, if `target` isn't in the tab.
+pub fn Tab.split(mut t: Tab, target: u64, axis: Axis, added: u64) -> bool {
+    for i in 0..t.nodes.len() {
+        if t.nodes[i] is .Leaf { term } && term == target {
+            let first = t.nodes.len()
+            t.nodes.push(Node.Leaf { term: target })
+            t.nodes.push(Node.Leaf { term: added })
+            t.nodes[i] = Node.Split { axis, ratio: 0.5, first, second: first + 1 }
+            t.focused = added
+            t.zoomed = .None
+            return true
+        }
+    }
+    false
+}
+
+/// Where each visible terminal goes inside `area`.
+pub fn Tab.place(t: Tab, area: Rect) -> Vec<Placed> {
+    if t.zoomed is .Some(term) { return [Placed { term, rect: area }] }
+    let out: Vec<Placed> = []
+    place_node(t.nodes, t.root, area, mut out)
+    out
+}
+
+priv fn place_node(nodes: [Node], at: u64, area: Rect, mut out: Vec<Placed>) {
+    match nodes[at] {
+        .Leaf { term } => out.push(Placed { term, rect: area })
+        .Split { axis, ratio, first, second } => {
+            let (a, _, b) = divide(area, axis, ratio)
+            place_node(nodes, first, a, mut out)
+            place_node(nodes, second, b, mut out)
+        }
+    }
+}
+
+/// `area` as (first half, line, second half), rounded to whole points so text stays sharp.
+pub fn divide(area: Rect, axis: Axis, ratio: f32) -> (Rect, Rect, Rect) {
+    match axis {
+        .Row => {
+            let room = std.f32.max(0.0, area.w - DIVIDER_PT)
+            let a = std.f32.floor(room * ratio)
+            (Rect { w: a, ..area }, Rect { x: area.x + a, w: DIVIDER_PT, ..area },
+                Rect { x: area.x + a + DIVIDER_PT, w: room - a, ..area })
+        }
+        .Column => {
+            let room = std.f32.max(0.0, area.h - DIVIDER_PT)
+            let a = std.f32.floor(room * ratio)
+            (Rect { h: a, ..area }, Rect { y: area.y + a, h: DIVIDER_PT, ..area },
+                Rect { y: area.y + a + DIVIDER_PT, h: room - a, ..area })
+        }
+    }
+}

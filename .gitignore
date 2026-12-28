@@ -1,0 +1,4 @@
+.blood/
+/build/
+*.png
+.DS_Store

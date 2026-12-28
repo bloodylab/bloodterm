@@ -1,0 +1,15 @@
+/// The built-in color themes.
+namespace bloodterm.themes
+
+pub struct Entry { pub name: str, pub theme: ui.terminal.Theme, pub kind: ui.terminal.ThemeKind }
+
+/// Theme names, in the order a list should show them.
+pub fn names() -> Vec<str> { ["blood-dark", "blood-light"] }
+
+pub fn find(name: str) -> Option<Entry> {
+    match name {
+        "blood-dark" => .Some(Entry { name: "blood-dark", theme: ui.terminal.Theme.dark(), kind: .Dark })
+        "blood-light" => .Some(Entry { name: "blood-light", theme: ui.terminal.Theme.light(), kind: .Light })
+        _ => .None
+    }
+}
