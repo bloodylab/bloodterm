@@ -11,12 +11,6 @@ pub enum Parsed {
     Bad { why: str }
 }
 
-/// The value after `prefix` when `w` is `prefix=value`.
-priv fn eq_value(w: str, prefix: str) -> Option<str> {
-    if !w.starts_with(prefix) { return .None }
-    .Some(w[prefix.len..w.len()].clone())
-}
-
 /// Parses arguments after the program name. Help and version stop parsing where they appear.
 pub fn parse(words: [str]) -> Parsed {
     let command = ""
@@ -28,51 +22,33 @@ pub fn parse(words: [str]) -> Parsed {
     let list_themes = false
     let i: u64 = 0
     while i < words.len() {
-        let w = words[i]
-        if w == "-h" || w == "--help" { return .Help }
-        if w == "-V" || w == "--version" { return .Version }
-        if w == "--print-config" {
-            print_config = true
-        } else if w == "--list-themes" {
-            list_themes = true
-        } else if w == "-e" || w == "--command" {
+        let word = words[i]
+        if word == "-h" || word == "--help" { return .Help }
+        if word == "-V" || word == "--version" { return .Version }
+        if word == "--print-config" { print_config = true; i += 1; continue }
+        if word == "--list-themes" { list_themes = true; i += 1; continue }
+        // `--flag=value` is the same as `--flag value`.
+        let at: Option<u64> = if word.starts_with("--") { try { .Some(word.find("=")?) } catch { std.NotFound { .. } => .None } } else { .None }
+        let name = if at is .Some(n) { word[0..n].clone() } else { word.clone() }
+        let what = match name {
+            "-e" | "--command" => "a command"
+            "-d" | "--dir" => "a directory"
+            "--config" | "--screenshot" => "a file"
+            "--theme" => "a name"
+            _ => return .Bad { why: if word.starts_with("-") && word.len() > 1 { "unknown option: $word" } else { "unexpected argument: $word" } }
+        }
+        let value = ""
+        if at is .Some(n) { value = word[n + 1..].clone() } else {
             i += 1
-            if i >= words.len() { return .Bad { why: "$w needs a command" } }
-            let v = words[i]
-            if v.is_empty() { return .Bad { why: "$w needs a non-empty command" } }
-            command = v.clone()
-        } else if w == "-d" || w == "--dir" {
-            i += 1
-            if i >= words.len() { return .Bad { why: "$w needs a directory" } }
-            dir = words[i].clone()
-        } else if w == "--config" {
-            i += 1
-            if i >= words.len() { return .Bad { why: "$w needs a file" } }
-            config = .Some(words[i].clone())
-        } else if w == "--theme" {
-            i += 1
-            if i >= words.len() { return .Bad { why: "$w needs a name" } }
-            theme = .Some(words[i].clone())
-        } else if w == "--screenshot" {
-            i += 1
-            if i >= words.len() { return .Bad { why: "$w needs a file" } }
-            screenshot = .Some(words[i].clone())
-        } else if w.starts_with("--command=") {
-            let v = eq_value(w, "--command=") ?? ""
-            if v.is_empty() { return .Bad { why: "--command needs a non-empty command" } }
-            command = v
-        } else if w.starts_with("--dir=") {
-            dir = eq_value(w, "--dir=") ?? ""
-        } else if w.starts_with("--config=") {
-            config = .Some(eq_value(w, "--config=") ?? "")
-        } else if w.starts_with("--theme=") {
-            theme = .Some(eq_value(w, "--theme=") ?? "")
-        } else if w.starts_with("--screenshot=") {
-            screenshot = .Some(eq_value(w, "--screenshot=") ?? "")
-        } else if w.starts_with("-") && w.len() > 1 {
-            return .Bad { why: "unknown option: $w" }
-        } else {
-            return .Bad { why: "unexpected argument: $w" }
+            if i < words.len() { value = words[i].clone() }
+        }
+        if value.is_empty() { return .Bad { why: "$name needs $what" } }
+        match name {
+            "-e" | "--command" => command = value
+            "-d" | "--dir" => dir = value
+            "--config" => config = .Some(value)
+            "--screenshot" => screenshot = .Some(value)
+            _ => theme = .Some(value)
         }
         i += 1
     }

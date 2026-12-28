@@ -157,7 +157,7 @@ priv fn solarized_dark() -> ui.terminal.Theme {
 
 priv fn solarized_light() -> ui.terminal.Theme {
     palette(
-        0xfdf6e3, 0x657b83,
+        0xfdf6e3, 0x586e75,
         0x657b83, 0xfdf6e3,
         0xeee8d5, 0.7,
         0xeee8d5, 0xb58900,

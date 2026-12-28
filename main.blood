@@ -22,6 +22,10 @@ priv fn start(what: bloodterm.args.Parsed) -> u8
         .ListThemes => print("${std.text.join(bloodterm.themes.names(), "\n")}\n")
         .Bad { why } => { std.sys.Stdio.eprintln("bloodterm: $why\nTry `bloodterm --help`."); 2 }
         .Run { command, dir, config, screenshot, theme } => {
+            if config is .Some(p) {
+                let there = try { std.sys.Fs.stat(p)?; true } catch { std.sys.IoError { .. } => false }
+                if !there { std.sys.Stdio.eprintln("bloodterm: cannot read $p"); return 2 }
+            }
             let path: Option<str> = if config is .Some(p) { .Some(p.clone()) } else { bloodterm.config.default_path() }
             let loaded = if path is .Some(p) { bloodterm.config.load(p) } else { bloodterm.config.parse("") }
             bloodterm.host.run(bloodterm.host.Options {

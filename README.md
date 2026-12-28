@@ -8,6 +8,7 @@ Early. Blood itself is pre-alpha, and interfaces may change. macOS is the main p
 
 Known limits, which come from Blood's window library:
 
+- Cmd+Q on macOS and Ctrl+Shift+Q on Linux always quit; `[keys]` cannot change them.
 - On X11, Ctrl+Q closes Bloodterm instead of reaching the program in it. If a full-screen program such as an editor is running, it asks first.
 - On Linux, links, notifications and "show in folder" do nothing, and there is no screen reader support.
 - On macOS, tools that type more than 16 characters in one instant (some text expanders) lose the rest. Pasting is not affected.

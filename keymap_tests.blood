@@ -118,9 +118,10 @@ test "with_settings replaces, removes and reports" {
         ("hyper+z", "quit"),
         ("cmd+1", "bogus"),
     ])
-    assert problems.len() == 2
-    assert problems[0].contains("hyper+z")
-    assert problems[1].contains("bogus")
+    assert problems.len() == 3
+    assert problems[0].contains("always quits")
+    assert problems[1].contains("hyper+z")
+    assert problems[2].contains("bogus")
     assert bloodterm.keymap.Keymap.find(k, bloodterm.keymap.Chord { key: 't', super_key: true }) == .Some(.SplitRight)
     assert bloodterm.keymap.Keymap.find(k, bloodterm.keymap.Chord { key: 'q', super_key: true }) is .None
     assert bloodterm.keymap.Keymap.chord_for(k, .SplitRight) == .Some(bloodterm.keymap.Chord { key: 't', super_key: true })
@@ -139,4 +140,11 @@ test "command labels" {
     assert bloodterm.keymap.Command.label(.SplitRight) == "Split Right"
     assert bloodterm.keymap.Command.label(.Focus { dir: .Left }) == "Focus Left"
     assert bloodterm.keymap.Command.label(.SelectTab { index: 0 }) == "Select Tab 1"
+}
+
+test "with_settings warns about chords the system keeps" {
+    let (_, bad) = bloodterm.keymap.with_settings(.MacOs, [("cmd+q", "none"), ("cmd+q", "quit"), ("ctrl+q", "copy")])
+    assert bad.len() == 1
+    let (_, linux) = bloodterm.keymap.with_settings(.Other, [("ctrl+shift+q", "new_tab")])
+    assert linux.len() == 1
 }

@@ -381,6 +381,9 @@ pub fn with_settings(platform: ui.terminal.HostPlatform, keys: [(str, str)]) -> 
             msg.push(trimmed)
             problems.push(msg)
         }
+        if chord is .Some(ch) && ch.key == 'q' && command != .Some(.Quit) && always_quits(ch, platform) {
+            problems.push("${ch.show(platform)} always quits; the system handles it")
+        }
         if chord is .Some(ch) {
             if remove {
                 remove_chord(mut k, ch)
@@ -390,6 +393,10 @@ pub fn with_settings(platform: ui.terminal.HostPlatform, keys: [(str, str)]) -> 
         }
     }
     (k, problems)
+}
+
+priv fn always_quits(c: Chord, platform: ui.terminal.HostPlatform) -> bool {
+    if platform is .MacOs { c.super_key && !c.ctrl && !c.alt && !c.shift } else { c.ctrl && !c.super_key }
 }
 
 /// Plain key and shift flag after folding a reported `+` into Shift+= and shifted punctuation.

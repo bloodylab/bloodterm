@@ -94,7 +94,7 @@ pub fn draw_bar<Msg>(b: Bar, mut v: ui.View<Msg>) {
     let g = geometry(b)
     let base = ui.terminal.srgb_to_ui(b.theme.bg, 1.0)
     let ink = ui.terminal.srgb_to_ui(b.theme.fg, 1.0)
-    let dim = ui.terminal.srgb_to_ui(ui.terminal.srgb_dim_toward(b.theme.fg, b.theme.bg), 1.0)
+    let dim = ui.Color.mix_srgb(base, ink, 0.75)
     let ground = v.style(ui.Style { bg: .Some(base), clip_children: true })
     let raised = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(base, ink, 0.10)), radius: 6.0, clip_children: true })
     let label = v.style(ui.Style { color: .Some(ink) })

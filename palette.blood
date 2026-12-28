@@ -154,7 +154,7 @@ pub fn draw<Msg>(s: State, items: [Item], keys: bloodterm.keymap.Keymap, platfor
         radius: 10.0, clip_children: true, pad: ui.Insets { left: PAD_PT, top: PAD_PT, right: PAD_PT, bottom: PAD_PT }
     })
     let strong = v.style(ui.Style { color: .Some(ink) })
-    let faint = v.style(ui.Style { color: .Some(ui.Color.mix_srgb(base, ink, 0.6)) })
+    let faint = v.style(ui.Style { color: .Some(ui.Color.mix_srgb(base, ink, 0.75)) })
     let picked = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(base, ink, 0.2)), radius: 6.0 })
     let list = matches(s, items)
     let p = place(s, list.len(), w, h)
@@ -173,7 +173,7 @@ pub fn draw<Msg>(s: State, items: [Item], keys: bloodterm.keymap.Keymap, platfor
                 let ground = if rank == s.selected { picked } else { ui.StyleId.none() }
                 v.row_ix(rank, ui.Box { style: ground, w: .Fill, h: .Fixed { pt: ROW_PT }, align: .Center, justify: .SpaceBetween, pad: inset }) { mut v =>
                     v.text("label", it.label, strong)
-                    v.text("key", shortcut, faint)
+                    v.text("key", shortcut, if rank == s.selected { strong } else { faint })
                 }
             }
         }

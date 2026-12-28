@@ -99,6 +99,8 @@ struct App {
     notice_until_ns: u64 = 0
     /// Modifier keys held down, where the system reports them.
     held: u32 = 0
+    /// The settings chose a font.
+    own_font: bool = false
     open: bool = true
     dirty: bool = true
 }
@@ -481,9 +483,9 @@ priv fn apply_config(mut a: App, mut sh: ui.Window) -> Vec<str> needs { ui.Windo
         .None => problems.push("no theme is called $name")
     }
     let _ = sh.set_theme(if a.theme_kind is .Light { .Light } else { .Dark })
-    if a.config.font_family.len() > 0 && !sh.font(ui.FACE_MONO, a.config.font_family, 0) {
-        problems.push("font ${a.config.font_family} was not found")
-    }
+    if a.config.font_family.len() > 0 {
+        if sh.font(ui.FACE_MONO, a.config.font_family, 0) { a.own_font = true } else { problems.push("font ${a.config.font_family} was not found") }
+    } else if a.own_font { problems.push("the system font returns when you restart Bloodterm") }
     let (keys, bad) = bloodterm.keymap.with_settings(a.s.platform, a.config.keys)
     a.s.keymap = keys
     for b in bad { problems.push(b.clone()) }
@@ -712,6 +714,7 @@ pub fn run(o: Options) -> u8
     }
     let problems = apply_config(mut a, mut sh)
     for p in o.problems { problems.push(p.clone()) }
+    if o.dir.len() > 0 && !is_folder(o.dir) { problems.push("${o.dir} is not a folder") }
     a.s.metrics = measure(sh, a.font_size, headless)
     let scene = ui.Scene.open<u8>(512, w, h)
     scene.prefer(.Instant)
@@ -719,7 +722,7 @@ pub fn run(o: Options) -> u8
     let tracker = ui.terminal.InputTracker.new()
     let started = std.sys.Clock.now()
     new_tab(mut a, sh, o.command, o.dir, started)
-    if problems.len() > 0 && a.s.tabs.len() > 0 { say(mut a, "Settings: ${problems[0]}", started) }
+    if problems.len() > 0 && a.s.tabs.len() > 0 { say(mut a, "Problem: ${problems[0]}", started) }
     let code: u8 = 0
     if a.s.tabs.len() == 0 {
         std.sys.Stdio.eprintln("bloodterm: ${a.s.notice}")

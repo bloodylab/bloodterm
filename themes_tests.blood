@@ -46,3 +46,19 @@ test "text meets contrast for every theme" {
         assert ratio >= need
     }
 }
+
+test "selected text can be read in every theme" {
+    for n in bloodterm.themes.names() {
+        let .Some(entry) = bloodterm.themes.find(n) else { assert false; return }
+        let t = entry.theme
+        let a = t.selection_alpha
+        let ground = ui.terminal.Srgb {
+            r: mixed(t.bg.r, t.selection_bg.r, a), g: mixed(t.bg.g, t.selection_bg.g, a), b: mixed(t.bg.b, t.selection_bg.b, a)
+        }
+        let ratio = ui.terminal.srgb_contrast_ratio(t.fg, ground)
+        let failing = if ratio >= 4.0 { "" } else { "$n $ratio" }
+        assert failing == ""
+    }
+}
+
+priv fn mixed(from: u8, to: u8, a: f32) -> u8 { (from.to_f32() + (to.to_f32() - from.to_f32()) * a).to_u8() }
