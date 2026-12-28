@@ -199,3 +199,10 @@ test "zsh starts plainly when its folder is not ASCII" {
     assert p.args == ["-l"]
     assert env_of(p, "ZDOTDIR") is .None
 }
+
+test "folder_from_report survives any text" {
+    for report in ["éééé", "é", "سلام دنیا", "file:/é", "file://é", "file://é/", "file:///%", "file:///a%0", "file:///%é", "file:///a%00b", "日本語日本語"] {
+        assert folder_from_report(report, "host") is .None
+    }
+    assert folder_from_report("file:///é", "host") == .Some("/é")
+}

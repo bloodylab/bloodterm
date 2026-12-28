@@ -82,15 +82,10 @@ mkdir -p "$prefix/bin" "$prefix/share/applications" "$prefix/share/icons/hicolor
 cp "$program" "$bin"
 chmod 755 "$bin"
 
-case "$bin" in
-    *[[:space:]\"]*)
-        escaped=$(printf '%s' "$bin" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g')
-        exec_line="Exec=\"$escaped\""
-        ;;
-    *)
-        exec_line="Exec=$bin"
-        ;;
-esac
+# Exec quotes the path, then the desktop file format escapes the backslashes again.
+# shellcheck disable=SC2016
+escaped=$(printf '%s' "$bin" | sed 's/[\\"$`]/\\&/g; s/\\/\\\\/g; s/%/%%/g')
+exec_line="Exec=\"$escaped\""
 
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in

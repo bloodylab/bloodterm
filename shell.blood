@@ -234,8 +234,13 @@ pub fn folder_from_report(report: str, host: str) -> Option<str> {
 
 priv fn is_file_uri(report: str) -> bool {
     if report.len() < 7 { return false }
-    let scheme = ascii_lower(report[0..7].clone())
-    scheme == "file://"
+    // Byte by byte: any program can send this, so it may cut a character in half.
+    let want = "file://"
+    for i in 0..7 {
+        let b = report.byte(i)
+        if (if b >= 65 && b <= 90 { b + 32 } else { b }) != want.byte(i) { return false }
+    }
+    true
 }
 
 priv fn host_is_local(report_host: str, machine: str) -> bool {
@@ -261,6 +266,7 @@ priv fn percent_decode(path: view str) -> Option<str> {
             let lo = hex_digit(path.byte(i + 2))
             match (hi, lo) {
                 (.Some(h), .Some(l)) => {
+                    if h == 0 && l == 0 { return .None }
                     out.push(h * 16 + l)
                     i += 3
                 }

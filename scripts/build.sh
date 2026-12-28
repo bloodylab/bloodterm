@@ -31,10 +31,10 @@ mkdir -p build
 
 if command -v blood >/dev/null 2>&1; then
     blood=blood
-elif [ -x "$HOME/.blood/bin/blood" ]; then
+elif [ -x "${HOME:-}/.blood/bin/blood" ]; then
     blood="$HOME/.blood/bin/blood"
 else
-    echo "build: blood not found in PATH or at $HOME/.blood/bin/blood" >&2
+    echo "build: blood not found in PATH or at ~/.blood/bin/blood" >&2
     echo "build: install it with: curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.25" >&2
     exit 1
 fi

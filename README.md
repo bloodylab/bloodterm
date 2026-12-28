@@ -88,7 +88,7 @@ This installs the program, a desktop entry with an absolute `Exec` path, and the
 
 ## Settings
 
-Settings live in `~/.config/bloodterm/config.toml`. A missing or bad value keeps its default.
+Settings live in `~/.config/bloodterm/config.toml`, or in `$XDG_CONFIG_HOME/bloodterm/config.toml` if that variable is set. A missing or bad value keeps its default.
 
 ```toml
 font_family = "SF Mono"
